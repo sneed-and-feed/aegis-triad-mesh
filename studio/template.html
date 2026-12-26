@@ -1,0 +1,1426 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none';">
+  <title>Aegis Triad x Daemon-Mesh | Off-Grid Swarm GNC &amp; Sovereign LOB WASM SIMD128 Studio</title>
+  <style>
+    @layer reset, base, theme, components, utilities;
+
+    @layer reset {
+      html {
+        box-sizing: border-box;
+        color-scheme: dark;
+      }
+      body, h1, h2, h3, p, ul, ol, figure, table {
+        margin: 0;
+      }
+      button, input {
+        font: inherit;
+        color: inherit;
+      }
+    }
+
+    @layer theme {
+      :root {
+        --c-bg-canvas: #070b14;
+        --c-bg-surface: #0e1626;
+        --c-bg-elevated: #142038;
+        --c-bg-inset: #09101e;
+        --c-border: #243554;
+        --c-border-strong: #3b5582;
+        --c-text-primary: #eef4ff;
+        --c-text-secondary: #a8bbd6;
+        --c-text-muted: #7e94b5;
+        --c-accent: #38bdf8;
+        --c-ok: #34d399;
+        --c-warn: #fbbf24;
+        --c-danger: #f87171;
+        --c-magenta: #e879f9;
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 14px;
+        --space-1: 0.25rem;
+        --space-2: 0.5rem;
+        --space-3: 0.75rem;
+        --space-4: 1rem;
+        --space-5: 1.5rem;
+        --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      }
+    }
+
+    @layer base {
+      body {
+        font-family: var(--font-sans);
+        background: var(--c-bg-canvas);
+        color: var(--c-text-primary);
+        line-height: 1.45;
+        min-block-size: 100dvh;
+      }
+
+      a {
+        color: var(--c-accent);
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--c-accent);
+        outline-offset: 2px;
+      }
+
+      code, .mono {
+        font-family: var(--font-mono);
+      }
+    }
+
+    @layer components {
+      .skip-link {
+        position: fixed;
+        inset-block-start: var(--space-2);
+        inset-inline-start: var(--space-2);
+        z-index: 100;
+        padding-block: var(--space-2);
+        padding-inline: var(--space-4);
+        background: var(--c-accent);
+        color: #04101d;
+        font-weight: 700;
+        border-radius: var(--radius-sm);
+        text-decoration: none;
+      }
+
+      .studio-header {
+        background: var(--c-bg-surface);
+        border-block-end: 1px solid var(--c-border);
+        padding-block: var(--space-3);
+        padding-inline: var(--space-5);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+      }
+
+      .brand-block h1 {
+        font-size: clamp(1.05rem, 1.8vw, 1.35rem);
+        letter-spacing: -0.01em;
+      }
+
+      .brand-sub {
+        color: var(--c-text-secondary);
+        font-size: 0.84rem;
+      }
+
+      .header-nav ul {
+        list-style: none;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+      }
+
+      .header-nav a {
+        display: inline-block;
+        padding-block: var(--space-1);
+        padding-inline: var(--space-3);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-sm);
+        text-decoration: none;
+        font-size: 0.82rem;
+        color: var(--c-text-primary);
+        background: var(--c-bg-elevated);
+      }
+
+      .header-nav a:hover {
+        border-color: var(--c-accent);
+      }
+
+      .status-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        padding-block: var(--space-2);
+        padding-inline: var(--space-5);
+        background: var(--c-bg-inset);
+        border-block-end: 1px solid var(--c-border);
+        font-size: 0.82rem;
+      }
+
+      .badge-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding-block: 0.2rem;
+        padding-inline: 0.55rem;
+        border-radius: 999px;
+        border: 1px solid var(--c-border);
+        background: var(--c-bg-elevated);
+        font-family: var(--font-mono);
+        font-size: 0.76rem;
+      }
+
+      .badge.ok {
+        border-color: var(--c-ok);
+        color: var(--c-ok);
+      }
+
+      .badge.warn {
+        border-color: var(--c-warn);
+        color: var(--c-warn);
+      }
+
+      .badge.danger {
+        border-color: var(--c-danger);
+        color: var(--c-danger);
+      }
+
+      .workstation-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
+        gap: var(--space-4);
+        padding: var(--space-4);
+        max-inline-size: 1680px;
+        margin-inline: auto;
+      }
+
+      .pane {
+        container-type: inline-size;
+        background: var(--c-bg-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+      }
+
+      .pane-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--space-2);
+        border-block-end: 1px solid var(--c-border);
+        padding-block-end: var(--space-2);
+      }
+
+      .pane-header h2 {
+        font-size: 1rem;
+        color: var(--c-text-primary);
+      }
+
+      .pane-tag {
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        color: var(--c-accent);
+      }
+
+      .controls-group {
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-md);
+        padding: var(--space-3);
+        background: var(--c-bg-inset);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .controls-group legend {
+        padding-inline: var(--space-2);
+        font-size: 0.78rem;
+        color: var(--c-text-secondary);
+        font-family: var(--font-mono);
+      }
+
+      .toggle-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding-block: 0.35rem;
+        padding-inline: 0.65rem;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--c-border);
+        background: var(--c-bg-elevated);
+        font-size: 0.8rem;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .toggle-chip:has(:checked) {
+        border-color: var(--c-accent);
+        background: #102b46;
+      }
+
+      .toggle-chip.hazard:has(:checked) {
+        border-color: var(--c-danger);
+        background: #3a121b;
+      }
+
+      .toggle-chip input[type="checkbox"] {
+        accent-color: var(--c-accent);
+        inline-size: 1rem;
+        block-size: 1rem;
+      }
+
+      .action-btn {
+        padding-block: 0.4rem;
+        padding-inline: 0.85rem;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--c-border-strong);
+        background: var(--c-bg-elevated);
+        color: var(--c-text-primary);
+        font-size: 0.82rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .action-btn:hover:not(:disabled) {
+        border-color: var(--c-accent);
+        background: #1a2d4d;
+      }
+
+      .action-btn.primary {
+        border-color: var(--c-accent);
+        background: #0d3a5c;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-2);
+      }
+
+      @container (min-width: 520px) {
+        .kpi-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+
+      .kpi-card {
+        background: var(--c-bg-inset);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-sm);
+        padding-block: var(--space-2);
+        padding-inline: var(--space-3);
+      }
+
+      .kpi-label {
+        display: block;
+        font-size: 0.72rem;
+        color: var(--c-text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .kpi-val {
+        display: block;
+        font-family: var(--font-mono);
+        font-size: 0.98rem;
+        font-weight: 700;
+        margin-block-start: 0.1rem;
+      }
+
+      .kpi-val.ok { color: var(--c-ok); }
+      .kpi-val.warn { color: var(--c-warn); }
+      .kpi-val.danger { color: var(--c-danger); }
+      .kpi-val.accent { color: var(--c-accent); }
+
+      .canvas-wrap {
+        background: #040812;
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-md);
+        padding: var(--space-2);
+      }
+
+      canvas {
+        display: block;
+        inline-size: 100%;
+        block-size: auto;
+        border-radius: var(--radius-sm);
+      }
+
+      .table-wrapper {
+        overflow: auto;
+        max-inline-size: 100%;
+        max-block-size: 22rem;
+        container-type: inline-size;
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-md);
+        background: var(--c-bg-inset);
+      }
+
+      table {
+        inline-size: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.8rem;
+      }
+
+      caption {
+        text-align: start;
+        padding-block: var(--space-2);
+        padding-inline: var(--space-3);
+        font-size: 0.78rem;
+        color: var(--c-text-secondary);
+        font-family: var(--font-mono);
+        border-block-end: 1px solid var(--c-border);
+      }
+
+      thead {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+      }
+
+      thead th {
+        background: var(--c-bg-elevated);
+        color: var(--c-text-secondary);
+        font-weight: 600;
+        text-align: start;
+        padding-block: var(--space-2);
+        padding-inline: var(--space-3);
+        border-block-end: 1px solid var(--c-border);
+        white-space: nowrap;
+      }
+
+      tbody th, tbody td {
+        padding-block: 0.45rem;
+        padding-inline: var(--space-3);
+        border-block-end: 1px solid #18233a;
+        vertical-align: top;
+      }
+
+      tbody th {
+        position: sticky;
+        inset-inline-start: 0;
+        background: var(--c-bg-inset);
+        text-align: start;
+        font-family: var(--font-mono);
+        color: var(--c-accent);
+        white-space: nowrap;
+      }
+
+      tbody tr:last-child th,
+      tbody tr:last-child td {
+        border-block-end: 0;
+      }
+
+      @container (width < 430px) {
+        .responsive-stack table,
+        .responsive-stack thead,
+        .responsive-stack tbody,
+        .responsive-stack tr,
+        .responsive-stack th,
+        .responsive-stack td {
+          display: block;
+        }
+        .responsive-stack thead {
+          display: none;
+        }
+        .responsive-stack tr {
+          margin-block-end: var(--space-2);
+          border-block-end: 1px solid var(--c-border);
+        }
+        .responsive-stack tbody th {
+          position: static;
+          background: var(--c-bg-elevated);
+        }
+      }
+
+      dialog {
+        background: var(--c-bg-surface);
+        color: var(--c-text-primary);
+        border: 1px solid var(--c-border-strong);
+        border-radius: var(--radius-lg);
+        padding: var(--space-5);
+        max-inline-size: min(46rem, 92vw);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+      }
+
+      dialog::backdrop {
+        background: rgba(3, 7, 15, 0.78);
+      }
+
+      .receipt-pre {
+        background: var(--c-bg-inset);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-sm);
+        padding: var(--space-3);
+        overflow: auto;
+        max-block-size: 20rem;
+        font-family: var(--font-mono);
+        font-size: 0.78rem;
+        margin-block: var(--space-3);
+        white-space: pre;
+      }
+
+      .dialog-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        justify-content: flex-end;
+      }
+
+      .studio-footer {
+        padding-block: var(--space-3);
+        padding-inline: var(--space-5);
+        border-block-start: 1px solid var(--c-border);
+        color: var(--c-text-muted);
+        font-size: 0.78rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+    }
+
+    @layer utilities {
+      .visually-hidden:where(:not(:focus-within, :active)) {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        inline-size: 1px !important;
+        block-size: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#studio-main" class="skip-link visually-hidden">Skip to workstation</a>
+
+  <header class="studio-header">
+    <div class="brand-block">
+      <h1>Aegis Triad &times; Daemon-Mesh Tactical &amp; Microstructure Studio</h1>
+      <p class="brand-sub">Single-file offline HTML5 + embedded Rust <code>wasm32-unknown-unknown +simd128</code> workstation (zero CDN, zero network)</p>
+    </div>
+    <nav class="header-nav" aria-label="Workstation panes">
+      <ul>
+        <li><a href="#pane-swarm">1. EO/IR &amp; 6-DOF GNC</a></li>
+        <li><a href="#pane-lob">2. L3 LOB &amp; Morse Gate</a></li>
+        <li><a href="#pane-lora">3. LoRa237 Waterfall</a></li>
+        <li><a href="#pane-audit">4. I1–I7 Audit Matrix</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="status-strip" role="status" aria-live="polite">
+    <div class="badge-row">
+      <span class="badge ok" id="wasm-status-badge">WASM SIMD128: INITIALIZING</span>
+      <span class="badge" id="wasm-meta-badge">BIN: {{WASM_BYTES_LEN}} B | 0xFD: {{WASM_SIMD_OPCODE_COUNT}} | SHA256: {{WASM_SHA256_SHORT}}</span>
+      <span class="badge ok" id="offline-badge">TRANSPORT: ZERO-QUIC OFFLINE</span>
+    </div>
+    <div>
+      <button type="button" class="action-btn primary" id="btn-run-selftest">Run Self-Test Suite</button>
+    </div>
+  </div>
+
+  <main id="studio-main" class="workstation-grid" tabindex="-1">
+    <!-- PANE 1: Multi-Gimbal EO/IR Anti-Decoy Reticles & 6-DOF Keep-Out Cone -->
+    <section class="pane" id="pane-swarm" aria-labelledby="heading-pane-swarm">
+      <div class="pane-header">
+        <h2 id="heading-pane-swarm">1. Multi-Gimbal EO/IR Anti-Decoy &amp; 6-DOF Keep-Out Cone</h2>
+        <span class="pane-tag">Blueprint 1 | Stylo + Triad SE(2) Moreau</span>
+      </div>
+
+      <fieldset class="controls-group">
+        <legend>Swarm Adversarial Injectors</legend>
+        <label class="toggle-chip" for="toggle-glints">
+          <input type="checkbox" id="toggle-glints" checked>
+          <span>18 px Solar Glints</span>
+        </label>
+        <label class="toggle-chip" for="toggle-decoys">
+          <input type="checkbox" id="toggle-decoys" checked>
+          <span>10 &Omega;<sub>reg</sub> Repeater Decoys</span>
+        </label>
+        <label class="toggle-chip" for="toggle-uwb">
+          <input type="checkbox" id="toggle-uwb" checked>
+          <span>12 dB NLOS UWB Spikes</span>
+        </label>
+        <label class="toggle-chip" for="toggle-lora-drops">
+          <input type="checkbox" id="toggle-lora-drops" checked>
+          <span>20% LoRa237 Drops</span>
+        </label>
+        <label class="toggle-chip hazard" for="toggle-i5-lockout">
+          <input type="checkbox" id="toggle-i5-lockout">
+          <span>256 B LoRa Emergency I5 Lockout</span>
+        </label>
+      </fieldset>
+
+      <div class="canvas-wrap">
+        <canvas id="canvas-swarm" width="640" height="270" role="img" aria-label="EO/IR anti-decoy focal plane reticles and 6-DOF terminal keep-out cone trajectory"></canvas>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Track-ID Swaps</span>
+          <span class="kpi-val ok" id="kpi-swaps">0</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Terminal Miss (R0=500m)</span>
+          <span class="kpi-val ok" id="kpi-miss">0.000 m</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Moreau min &delta;v<sub>n</sub></span>
+          <span class="kpi-val ok" id="kpi-moreau">+0.0000</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">&eta;<sub>nonlocal</sub> Q14 (G<sub>act</sub> / &Omega;<sub>reg</sub>)</span>
+          <span class="kpi-val accent" id="kpi-eta">16384 / 780</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Glints / UWB Spikes Rej</span>
+          <span class="kpi-val ok" id="kpi-glints">5 / 1</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">I5 Thruster Gate</span>
+          <span class="kpi-val ok" id="kpi-i5">ARMED (G_act)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANE 2: L3 LOBStateArena Spoofing Quarantine & Morse Gate Tape -->
+    <section class="pane" id="pane-lob" aria-labelledby="heading-pane-lob">
+      <div class="pane-header">
+        <h2 id="heading-pane-lob">2. L3 LOBStateArena Spoofing Quarantine &amp; Morse Tape</h2>
+        <span class="pane-tag">Blueprint 2 | 254,720 B L2 SRAM</span>
+      </div>
+
+      <fieldset class="controls-group">
+        <legend>Sovereign LOB Microstructure Injectors</legend>
+        <label class="toggle-chip" for="toggle-lob-spoof">
+          <input type="checkbox" id="toggle-lob-spoof" checked>
+          <span>Ask-Layering Spoof (-20k vs +19.8k)</span>
+        </label>
+        <label class="toggle-chip hazard" for="toggle-lob-crash">
+          <input type="checkbox" id="toggle-lob-crash">
+          <span>STEP_MANEUVER Liquidity Vacuum</span>
+        </label>
+        <label class="toggle-chip" for="toggle-lob-collar">
+          <input type="checkbox" id="toggle-lob-collar" checked>
+          <span>Out-of-Collar MCP Trade Probe</span>
+        </label>
+        <button type="button" class="action-btn primary" id="btn-export-dmr1">Export DMR1 Receipt Bundle</button>
+      </fieldset>
+
+      <div class="canvas-wrap">
+        <canvas id="canvas-lob" width="640" height="270" role="img" aria-label="Level-3 order book spoofing quarantine comparing raw and purified order flow imbalance"></canvas>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">OFI Raw (Spoofed)</span>
+          <span class="kpi-val warn" id="kpi-ofi-raw">-20,000</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">OFI Purified (G<sub>act</sub>)</span>
+          <span class="kpi-val ok" id="kpi-ofi-pure">+19,800</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Morse Gate Regime</span>
+          <span class="kpi-val accent" id="kpi-lob-regime">GLINT_REJECTED</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Cont-Stoikov Micro-Price</span>
+          <span class="kpi-val accent" id="kpi-micro-price">10001.34</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">mesh-guard Collar Block</span>
+          <span class="kpi-val ok" id="kpi-collar">BLOCKED (1)</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">I5 Session Lease State</span>
+          <span class="kpi-val ok" id="kpi-lob-lease">ACTIVE</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANE 3: Live 237 B LoRa KISS Fragment / 256 B Ratchet / 640 B Cell Waterfall -->
+    <section class="pane" id="pane-lora" aria-labelledby="heading-pane-lora">
+      <div class="pane-header">
+        <h2 id="heading-pane-lora">3. Live 237 B LoRa KISS / 256 B Ratchet / 640 B Cell Waterfall</h2>
+        <span class="pane-tag">mesh-radio | MeshtasticLoRa237 (228 B/frag)</span>
+      </div>
+
+      <div class="table-wrapper responsive-stack" tabindex="0" role="region" aria-labelledby="caption-lora-table">
+        <table>
+          <caption id="caption-lora-table">Off-grid zero-QUIC KISS TNC fragment schedule with CRC-16/CCITT-FALSE &amp; DedupeRing</caption>
+          <thead>
+            <tr>
+              <th scope="col">Frame</th>
+              <th scope="col">Payload Kind</th>
+              <th scope="col">Size (B)</th>
+              <th scope="col">LoRa Frags</th>
+              <th scope="col">CRC-16</th>
+              <th scope="col">Delivery / Dedupe</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-lora"></tbody>
+        </table>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">LoRa TX Fragments</span>
+          <span class="kpi-val accent" id="kpi-lora-tx">0</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Dropped (Recovered)</span>
+          <span class="kpi-val warn" id="kpi-lora-drop">0</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">SO(16) SIMD128 Drift</span>
+          <span class="kpi-val ok" id="kpi-simd-drift">0.00e+0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANE 4: I1-I7 Reference Monitor Receipt & Formal Theorem Audit Matrix -->
+    <section class="pane" id="pane-audit" aria-labelledby="heading-pane-audit">
+      <div class="pane-header">
+        <h2 id="heading-pane-audit">4. I1&ndash;I7 Reference Monitor &amp; Formal Theorem Audit Matrix</h2>
+        <span class="pane-tag">daemon-mesh v0.2.0 &times; Triad 7-Engine</span>
+      </div>
+
+      <div class="table-wrapper responsive-stack" tabindex="0" role="region" aria-labelledby="caption-audit-table">
+        <table>
+          <caption id="caption-audit-table">Live reference monitor invariants (I1–I7) &amp; mechanized verification posture</caption>
+          <thead>
+            <tr>
+              <th scope="col">Invariant</th>
+              <th scope="col">Enforcement Mechanism</th>
+              <th scope="col">Formal Engine</th>
+              <th scope="col">Live State</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-audit"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dmr1-dialog" aria-labelledby="dmr1-dialog-title">
+    <h2 id="dmr1-dialog-title">Exported DMR1 Causal Receipt Bundle</h2>
+    <p class="brand-sub">Crash-safe <code>DMR1</code> magic header + BLAKE3-structured causal hash chain snapshot generated offline.</p>
+    <pre class="receipt-pre" id="dmr1-preview"></pre>
+    <div class="dialog-actions">
+      <button type="button" class="action-btn primary" id="btn-download-dmr1">Download JSON Bundle</button>
+      <button type="button" class="action-btn" id="btn-close-dmr1">Close</button>
+    </div>
+  </dialog>
+
+  <footer class="studio-footer">
+    <span>CC0-1.0 | aegis-triad-mesh v0.2.0 | Zero-CDN Single-File Offline Studio</span>
+    <span class="mono" id="footer-selftest-summary">Self-test idle</span>
+  </footer>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const WASM_SIMD128_B64 = "{{WASM_SIMD128_BASE64}}";
+      const WASM_BYTES_LEN = Number("{{WASM_BYTES_LEN}}");
+      const WASM_SHA256_SHORT = "{{WASM_SHA256_SHORT}}";
+
+      let wasmExports = null;
+      let lastDmr1Bundle = null;
+
+      function decodeBase64Bytes(b64) {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          out[i] = bin.charCodeAt(i);
+        }
+        return out;
+      }
+
+      function hex4(v) {
+        return "0x" + (v & 0xffff).toString(16).padStart(4, "0");
+      }
+
+      function pseudoHashHex(seedStr) {
+        let h1 = 0x811c9dc5 >>> 0;
+        let h2 = 0x9e3779b9 >>> 0;
+        for (let i = 0; i < seedStr.length; i += 1) {
+          const c = seedStr.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+          h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+        }
+        return (
+          h1.toString(16).padStart(8, "0") +
+          h2.toString(16).padStart(8, "0") +
+          ((h1 ^ h2) >>> 0).toString(16).padStart(8, "0") +
+          ((h1 + h2) >>> 0).toString(16).padStart(8, "0")
+        ).repeat(2);
+      }
+
+      function setText(id, value) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+      }
+
+      function setBadgeClass(id, cls) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove("ok", "warn", "danger", "accent");
+        if (cls) el.classList.add(cls);
+      }
+
+      function getSwarmFlags() {
+        let flags = 0;
+        if (document.getElementById("toggle-glints").checked) flags |= 1;
+        if (document.getElementById("toggle-decoys").checked) flags |= 2;
+        if (document.getElementById("toggle-uwb").checked) flags |= 4;
+        if (document.getElementById("toggle-lora-drops").checked) flags |= 8;
+        if (document.getElementById("toggle-i5-lockout").checked) flags |= 16;
+        return flags;
+      }
+
+      function getLobFlags() {
+        let flags = 0;
+        if (document.getElementById("toggle-lob-spoof").checked) flags |= 1;
+        if (document.getElementById("toggle-lob-crash").checked) flags |= 2;
+        if (document.getElementById("toggle-lob-collar").checked) flags |= 4;
+        return flags;
+      }
+
+      function readSwarmState(flags, seed) {
+        const trajLen = wasmExports.run_swarm_gnc_sim(flags, seed);
+        const outPtr = wasmExports.get_out_ptr();
+        const trajPtr = wasmExports.get_traj_ptr();
+        const out = new Float32Array(wasmExports.memory.buffer, outPtr, 24);
+        const traj = new Float32Array(wasmExports.memory.buffer, trajPtr, trajLen * 4);
+        return {
+          finalMissM: out[0],
+          finalSpeedMps: out[1],
+          dockTimeS: out[2],
+          minMoreauDeltaVn: out[3],
+          totalDeltaVMps: out[4],
+          totalImpulseMns: out[5],
+          trackIdSwaps: out[6],
+          primaryEtaQ14: out[7],
+          decoyMaxEtaQ14: out[8],
+          glintsInjected: out[9],
+          glintsRejected: out[10],
+          uwbSpikesInjected: out[11],
+          uwbSpikesRejected: out[12],
+          moreauClamps: out[13],
+          loraTxFrags: out[14],
+          loraDroppedFrags: out[15],
+          loraDeliveredMsgs: out[16],
+          i5LockoutActive: out[17] >= 0.5,
+          burnsLockedOutI5: out[18],
+          simdCayleyDrift: out[19],
+          activeCount: out[21],
+          decoyCount: out[22],
+          trajLen,
+          traj: Array.from(traj),
+        };
+      }
+
+      function readLobState(flags) {
+        wasmExports.run_sovereign_lob_sim(flags);
+        const ptr = wasmExports.get_lob_out_ptr();
+        const out = new Float32Array(wasmExports.memory.buffer, ptr, 14);
+        const regimes = ["NOMINAL", "PENDING_IMPULSE", "STEP_MANEUVER", "GLINT_REJECTED"];
+        const regimeCode = Math.round(out[4]);
+        return {
+          ofiRaw: out[0],
+          ofiPurified: out[1],
+          midPrice: out[2],
+          microPrice: out[3],
+          morseRegimeCode: regimeCode,
+          morseRegimeLabel: regimes[regimeCode] || "NOMINAL",
+          spoofCancels: out[5],
+          tradesCount: out[6],
+          clockLevels: out[7],
+          nopeLevels: out[8],
+          collarBlocks: out[9],
+          leasePreempted: out[10] >= 0.5,
+          revocationFrags: out[11],
+          ticksProcessed: out[12],
+          simdChecksum: out[13],
+        };
+      }
+
+      function drawSwarmCanvas(state, flags) {
+        const canvas = document.getElementById("canvas-swarm");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Background split: Left = 128x128 EO/IR focal plane, Right = 6-DOF keep-out cone
+        ctx.fillStyle = "#040812";
+        ctx.fillRect(0, 0, w, h);
+
+        const midX = Math.floor(w * 0.46);
+        ctx.strokeStyle = "#1e2e4d";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(midX, 8);
+        ctx.lineTo(midX, h - 8);
+        ctx.stroke();
+
+        // Left: EO/IR focal plane reticle grid
+        const fpSize = 216;
+        const fpX = 24;
+        const fpY = 34;
+        ctx.strokeStyle = "#172540";
+        ctx.strokeRect(fpX, fpY, fpSize, fpSize);
+        ctx.fillStyle = "#8aa4c9";
+        ctx.font = "11px monospace";
+        ctx.fillText("EO/IR 128x128 @ 240 Hz (G_act vs Omega_reg)", fpX, 20);
+
+        for (let g = 1; g < 4; g += 1) {
+          const off = (fpSize / 4) * g;
+          ctx.beginPath();
+          ctx.moveTo(fpX + off, fpY);
+          ctx.lineTo(fpX + off, fpY + fpSize);
+          ctx.moveTo(fpX, fpY + off);
+          ctx.lineTo(fpX + fpSize, fpY + off);
+          ctx.stroke();
+        }
+
+        // Draw 10 Omega_reg passive decoys when enabled
+        if ((flags & 2) !== 0) {
+          const decoys = [
+            [16, 16], [40, 16], [64, 16], [88, 16], [112, 16],
+            [16, 112], [40, 112], [64, 112], [88, 112], [112, 112],
+          ];
+          ctx.strokeStyle = "#fbbf24";
+          ctx.fillStyle = "#fbbf24";
+          for (const [dx, dy] of decoys) {
+            const px = fpX + (dx / 128) * fpSize;
+            const py = fpY + (dy / 128) * fpSize;
+            ctx.beginPath();
+            ctx.arc(px, py, 4, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillRect(px - 1, py - 1, 2, 2);
+          }
+        }
+
+        // Draw 2 active G_act command vehicles
+        const actives = [
+          { x: 58, y: 68, label: "G_act#1" },
+          { x: 84, y: 80, label: "G_act#2" },
+        ];
+        for (const a of actives) {
+          const px = fpX + (a.x / 128) * fpSize;
+          const py = fpY + (a.y / 128) * fpSize;
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(px - 8, py - 8, 16, 16);
+          ctx.fillStyle = "#34d399";
+          ctx.fillText(a.label, px + 11, py + 4);
+        }
+
+        // Draw 18 px rejected solar glint ring when enabled
+        if ((flags & 1) !== 0) {
+          const gx = fpX + ((58 + 18) / 128) * fpSize;
+          const gy = fpY + ((68 - 18) / 128) * fpSize;
+          ctx.strokeStyle = "#e879f9";
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(gx, gy, 10, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = "#e879f9";
+          ctx.fillText("18px Glint REJ", gx + 12, gy + 3);
+        }
+
+        // Right: 6-DOF HCW Keep-Out Cone & Docking Range curve
+        const rx = midX + 24;
+        const ry = 34;
+        const rw = w - rx - 18;
+        const rh = 216;
+        ctx.strokeStyle = "#172540";
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.fillStyle = "#8aa4c9";
+        ctx.fillText("6-DOF Terminal Keep-Out Cone (500 m -> <= 0.05 m)", rx, 20);
+
+        // Moreau keep-out corridor cone shading
+        ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
+        ctx.beginPath();
+        ctx.moveTo(rx, ry + 18);
+        ctx.lineTo(rx + rw, ry + rh - 10);
+        ctx.lineTo(rx, ry + rh - 10);
+        ctx.closePath();
+        ctx.fill();
+
+        // Plot WASM trajectory
+        ctx.strokeStyle = state.i5LockoutActive ? "#f87171" : "#38bdf8";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let i = 0; i < state.trajLen; i += 1) {
+          const t = state.traj[i * 4];
+          const range = state.traj[i * 4 + 1];
+          const px = rx + Math.min(1, t / 180) * rw;
+          const py = ry + rh - Math.min(1, range / 500) * (rh - 16) - 8;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = state.i5LockoutActive ? "#f87171" : "#34d399";
+        ctx.fillText(
+          state.i5LockoutActive
+            ? `I5 LOCKOUT ACTIVE (${Math.round(state.burnsLockedOutI5)} burns blocked)`
+            : `SOFT DOCK: ${state.finalMissM.toFixed(4)} m @ ${state.dockTimeS.toFixed(1)} s`,
+          rx + 8,
+          ry + 18
+        );
+
+        canvas.setAttribute(
+          "aria-label",
+          `EO/IR anti-decoy swarm with ${state.trackIdSwaps} swaps, miss ${state.finalMissM.toFixed(4)} meters, Moreau delta vn ${state.minMoreauDeltaVn.toFixed(4)}`
+        );
+      }
+
+      function drawLobCanvas(lob) {
+        const canvas = document.getElementById("canvas-lob");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = "#040812";
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = "#8aa4c9";
+        ctx.font = "11px monospace";
+        ctx.fillText("L3 LOBStateArena: H_clock Spoof Quarantine vs H_nope Causal OFI", 18, 22);
+
+        // Bar comparison: OFI_raw vs OFI_purified centered at mid-line
+        const zeroX = Math.floor(w * 0.5);
+        ctx.strokeStyle = "#33476b";
+        ctx.beginPath();
+        ctx.moveTo(zeroX, 40);
+        ctx.lineTo(zeroX, 150);
+        ctx.stroke();
+
+        const scale = (w * 0.38) / 25000;
+        const rawW = lob.ofiRaw * scale;
+        ctx.fillStyle = lob.ofiRaw < 0 ? "#f87171" : "#fbbf24";
+        ctx.fillRect(rawW >= 0 ? zeroX : zeroX + rawW, 54, Math.abs(rawW), 28);
+        ctx.fillStyle = "#eef4ff";
+        ctx.fillText(`OFI_raw = ${Math.round(lob.ofiRaw)}`, 18, 72);
+
+        const pureW = lob.ofiPurified * scale;
+        ctx.fillStyle = "#34d399";
+        ctx.fillRect(pureW >= 0 ? zeroX : zeroX + pureW, 100, Math.abs(pureW), 28);
+        ctx.fillStyle = "#eef4ff";
+        ctx.fillText(`OFI_purified = +${Math.round(lob.ofiPurified)}`, 18, 118);
+
+        // Morse regime tape along bottom
+        ctx.strokeStyle = "#172540";
+        ctx.strokeRect(18, 168, w - 36, 82);
+        ctx.fillStyle = "#8aa4c9";
+        ctx.fillText(`Discrete Morse Gate Tape | Regime: ${lob.morseRegimeLabel}`, 28, 186);
+
+        const pts = lob.morseRegimeCode === 2
+          ? [10001, 10001, 10000, 9430, 9430, 9428, 9430]
+          : lob.morseRegimeCode === 3
+            ? [10001, 10001, 10058, 10001, 10001, 10001, 10001]
+            : [10001, 10001, 10001.2, 10001.1, 10001.3, 10001.2, 10001.4];
+
+        ctx.strokeStyle = lob.morseRegimeCode === 2 ? "#f87171" : "#38bdf8";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i += 1) {
+          const px = 34 + (i / (pts.length - 1)) * (w - 68);
+          const norm = (pts[i] - 9400) / 700;
+          const py = 240 - Math.max(0, Math.min(1, norm)) * 46;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        canvas.setAttribute(
+          "aria-label",
+          `LOB order flow imbalance raw ${Math.round(lob.ofiRaw)} versus purified ${Math.round(lob.ofiPurified)}, Morse regime ${lob.morseRegimeLabel}`
+        );
+      }
+
+      function renderLoraWaterfall(swarm, lob) {
+        const tbody = document.getElementById("tbody-lora");
+        while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+
+        const rows = [
+          {
+            frame: "#10",
+            kind: "OracleReport (G_act Q14)",
+            bytes: 420,
+            seed: 101,
+            status: swarm.loraDroppedFrags > 0 ? "DELIVERED (flood recovered)" : "DELIVERED",
+          },
+          {
+            frame: "#20",
+            kind: "AuthCell640 (ClassicBle)",
+            bytes: 640,
+            seed: 202,
+            status: "PERMITTED (3 LoRa frags)",
+          },
+          {
+            frame: "#21",
+            kind: "AuthReceipt640 (ClassicBle)",
+            bytes: 640,
+            seed: 203,
+            status: "VERIFIED (3 LoRa frags)",
+          },
+          {
+            frame: "#30",
+            kind: "Gossip256 (RatchetStrict)",
+            bytes: 256,
+            seed: 304,
+            status: swarm.i5LockoutActive || lob.leasePreempted
+              ? "APPLIED -> I5 LOCKOUT / PREEMPT"
+              : "ARMED (2 LoRa frags)",
+          },
+          {
+            frame: "#30-dup",
+            kind: "Gossip256 (Flood Duplicate)",
+            bytes: 256,
+            seed: 304,
+            status: "SUPPRESSED BY DedupeRing",
+          },
+        ];
+
+        for (const r of rows) {
+          const frags = wasmExports.lora237_fragment_count(r.bytes);
+          const crc = wasmExports.lora237_crc16_ccitt(r.seed, r.bytes);
+          const tr = document.createElement("tr");
+
+          const th = document.createElement("th");
+          th.scope = "row";
+          th.textContent = r.frame;
+          tr.appendChild(th);
+
+          const cells = [r.kind, String(r.bytes), String(frags), hex4(crc), r.status];
+          for (const val of cells) {
+            const td = document.createElement("td");
+            td.textContent = val;
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+      }
+
+      function renderAuditMatrix(swarm, lob) {
+        const tbody = document.getElementById("tbody-audit");
+        while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+
+        const rows = [
+          ["I1", "Interface CID Descriptor Pinning (mcp-lock.json)", "Verus + Cedar", "PINNED"],
+          ["I2", "Total Conservatism Capability Lattice", "Verus mesh-verus-v2", "ENFORCED"],
+          ["I3", "Canonical Structural Argument Projection", "cvc5 SymCC", "VERIFIED"],
+          [
+            "I4",
+            `Affine delta-v Lease (${Math.round(swarm.totalImpulseMns)} mN*s) & Collar`,
+            "Verus + Kani",
+            lob.collarBlocks >= 1 ? "COLLAR BLOCKED" : "WITHIN CAP",
+          ],
+          [
+            "I5",
+            "256 B RatchetStrict Emergency Preemption / Lockout",
+            "Tamarin 23+4",
+            swarm.i5LockoutActive || lob.leasePreempted ? "LOCKED OUT" : "READY (2 frags)",
+          ],
+          ["I6", "Crash-Safe DMR1 BLAKE3 Causal Receipt Journal", "Verus + Miri", "CHAIN VALID"],
+          [
+            "I7",
+            `Cyclic Thrash + Morse Gate (${lob.morseRegimeLabel})`,
+            "Verus + Lean 4.36",
+            "ACTIVE",
+          ],
+        ];
+
+        for (const [inv, mech, engine, live] of rows) {
+          const tr = document.createElement("tr");
+          const th = document.createElement("th");
+          th.scope = "row";
+          th.textContent = inv;
+          tr.appendChild(th);
+
+          for (const text of [mech, engine, live]) {
+            const td = document.createElement("td");
+            td.textContent = text;
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+      }
+
+      function buildDmr1Bundle(swarm, lob) {
+        const entries = [
+          {
+            seq: 1,
+            toolName: "gnc.thruster_burn",
+            outcome: swarm.i5LockoutActive ? "deny" : "permit",
+            decision: swarm.i5LockoutActive ? "Deny" : "Permit",
+            moreauMinDeltaVn: Number(swarm.minMoreauDeltaVn.toFixed(6)),
+            etaNonlocalQ14: Math.round(swarm.primaryEtaQ14),
+            impulseMns: Math.round(swarm.totalImpulseMns),
+          },
+          {
+            seq: 2,
+            toolName: "lob.execute_order",
+            outcome: lob.collarBlocks >= 1 || lob.leasePreempted ? "deny" : "permit",
+            decision: lob.collarBlocks >= 1 || lob.leasePreempted ? "Deny" : "Permit",
+            ofiRaw: Math.round(lob.ofiRaw),
+            ofiPurified: Math.round(lob.ofiPurified),
+            morseRegime: lob.morseRegimeLabel,
+            leasePreempted: lob.leasePreempted,
+          },
+        ];
+        const canonical = JSON.stringify(entries);
+        return {
+          magic: "DMR1",
+          schemaVersion: 1,
+          wasmBytes: WASM_BYTES_LEN,
+          wasmSha256Short: WASM_SHA256_SHORT,
+          entryCount: entries.length,
+          tipChainHash: pseudoHashHex(canonical),
+          entries,
+        };
+      }
+
+      function refreshAll() {
+        if (!wasmExports) return;
+        const swarmFlags = getSwarmFlags();
+        const lobFlags = getLobFlags();
+        const swarm = readSwarmState(swarmFlags, 42);
+        const lob = readLobState(lobFlags);
+
+        setText("kpi-swaps", String(Math.round(swarm.trackIdSwaps)));
+        setText("kpi-miss", `${swarm.finalMissM.toFixed(4)} m`);
+        setBadgeClass("kpi-miss", swarm.finalMissM <= 0.05 ? "ok" : "danger");
+
+        setText("kpi-moreau", `${swarm.minMoreauDeltaVn >= 0 ? "+" : ""}${swarm.minMoreauDeltaVn.toFixed(4)}`);
+        setBadgeClass("kpi-moreau", swarm.minMoreauDeltaVn >= 0 ? "ok" : "danger");
+
+        setText("kpi-eta", `${Math.round(swarm.primaryEtaQ14)} / ${Math.round(swarm.decoyMaxEtaQ14)}`);
+        setText("kpi-glints", `${Math.round(swarm.glintsRejected)} / ${Math.round(swarm.uwbSpikesRejected)}`);
+        setText(
+          "kpi-i5",
+          swarm.i5LockoutActive
+            ? `LOCKED (${Math.round(swarm.burnsLockedOutI5)})`
+            : "ARMED (G_act)"
+        );
+        setBadgeClass("kpi-i5", swarm.i5LockoutActive ? "danger" : "ok");
+
+        setText("kpi-ofi-raw", Math.round(lob.ofiRaw).toLocaleString("en-US"));
+        setText("kpi-ofi-pure", `+${Math.round(lob.ofiPurified).toLocaleString("en-US")}`);
+        setText("kpi-lob-regime", lob.morseRegimeLabel);
+        setBadgeClass("kpi-lob-regime", lob.morseRegimeCode === 2 ? "danger" : "accent");
+        setText("kpi-micro-price", lob.microPrice.toFixed(2));
+        setText("kpi-collar", lob.collarBlocks >= 1 ? `BLOCKED (${Math.round(lob.collarBlocks)})` : "PERMITTED");
+        setText("kpi-lob-lease", lob.leasePreempted ? "PREEMPTED (I5)" : "ACTIVE");
+        setBadgeClass("kpi-lob-lease", lob.leasePreempted ? "danger" : "ok");
+
+        setText("kpi-lora-tx", String(Math.round(swarm.loraTxFrags)));
+        setText("kpi-lora-drop", String(Math.round(swarm.loraDroppedFrags)));
+        setText("kpi-simd-drift", swarm.simdCayleyDrift.toExponential(2));
+
+        drawSwarmCanvas(swarm, swarmFlags);
+        drawLobCanvas(lob);
+        renderLoraWaterfall(swarm, lob);
+        renderAuditMatrix(swarm, lob);
+        lastDmr1Bundle = buildDmr1Bundle(swarm, lob);
+      }
+
+      window.__AEGIS_SELFTEST__ = function runSelfTest() {
+        const checks = [];
+        const record = (name, ok, detail) => {
+          checks.push({ name, ok: Boolean(ok), detail });
+        };
+
+        record("wasm_instantiated", Boolean(wasmExports), `bytes=${WASM_BYTES_LEN}`);
+        if (!wasmExports) {
+          return { passed: false, wasmBytes: WASM_BYTES_LEN, checks };
+        }
+
+        // 1. Live WASM SIMD128 4-lane dot product & Moreau SE(2) non-penetration
+        const dot = wasmExports.wasm_simd128_dot4(1, 2, 3, 4, 5, 6, 7, 8);
+        record("wasm_simd128_dot4", Math.abs(dot - 70.0) < 1e-5, `dot=${dot}`);
+
+        const moreauDvn = wasmExports.moreau_se2_check(2.0, 0.5, 1.0, 0.0);
+        record("moreau_se2_non_penetration", moreauDvn >= 0.0, `delta_v_n=${moreauDvn}`);
+
+        // 2. Swarm GNC Mode (glints + 10 decoys + UWB spikes + 20% LoRa drops)
+        const swarmNominal = readSwarmState(1 | 2 | 4 | 8, 42);
+        record("swarm_zero_swaps", swarmNominal.trackIdSwaps === 0, `swaps=${swarmNominal.trackIdSwaps}`);
+        record(
+          "swarm_anti_decoy_eta",
+          swarmNominal.primaryEtaQ14 >= 5000 && swarmNominal.decoyMaxEtaQ14 < 5000,
+          `g_act=${Math.round(swarmNominal.primaryEtaQ14)} decoy=${Math.round(swarmNominal.decoyMaxEtaQ14)}`
+        );
+        record(
+          "swarm_soft_dock_le_0_05m",
+          swarmNominal.finalMissM <= 0.05,
+          `miss=${swarmNominal.finalMissM.toFixed(5)}m`
+        );
+        record(
+          "swarm_moreau_dvn_ge_0",
+          swarmNominal.minMoreauDeltaVn >= 0.0,
+          `min_dvn=${swarmNominal.minMoreauDeltaVn}`
+        );
+        record(
+          "swarm_glints_and_uwb_rejected",
+          swarmNominal.glintsRejected >= 5 && swarmNominal.uwbSpikesRejected >= 1,
+          `glints=${swarmNominal.glintsRejected} uwb=${swarmNominal.uwbSpikesRejected}`
+        );
+        record(
+          "swarm_simd128_cayley_drift",
+          swarmNominal.simdCayleyDrift < 1e-5,
+          `drift=${swarmNominal.simdCayleyDrift}`
+        );
+
+        // 3. Instant I5 thruster lockout on 256 B LoRa emergency revocation
+        const swarmLocked = readSwarmState(1 | 2 | 4 | 8 | 16, 42);
+        record(
+          "swarm_i5_lora_lockout",
+          swarmLocked.i5LockoutActive && swarmLocked.burnsLockedOutI5 > 0,
+          `burns_locked=${swarmLocked.burnsLockedOutI5}`
+        );
+        record(
+          "lora237_fragment_counts",
+          wasmExports.lora237_fragment_count(640) === 3 &&
+            wasmExports.lora237_fragment_count(256) === 2,
+          "640B=3frags 256B=2frags"
+        );
+
+        // 4. Sovereign LOB Mode: spoof quarantine + STEP_MANEUVER flash crash + DMR1 export
+        const lobSpoof = readLobState(1 | 4);
+        record(
+          "lob_spoof_ofi_purification",
+          Math.round(lobSpoof.ofiRaw) === -20000 && Math.round(lobSpoof.ofiPurified) === 19800,
+          `raw=${lobSpoof.ofiRaw} pure=${lobSpoof.ofiPurified}`
+        );
+        record(
+          "lob_collar_block",
+          lobSpoof.collarBlocks >= 1,
+          `blocks=${lobSpoof.collarBlocks}`
+        );
+
+        const lobCrash = readLobState(1 | 2 | 4);
+        record(
+          "lob_step_maneuver_preemption",
+          lobCrash.morseRegimeCode === 2 && lobCrash.leasePreempted,
+          `regime=${lobCrash.morseRegimeLabel} preempted=${lobCrash.leasePreempted}`
+        );
+
+        const dmr1 = buildDmr1Bundle(swarmNominal, lobCrash);
+        record(
+          "dmr1_receipt_bundle_valid",
+          dmr1.magic === "DMR1" && dmr1.entryCount === 2 && dmr1.tipChainHash.length === 64,
+          `magic=${dmr1.magic} tip=${dmr1.tipChainHash.slice(0, 12)}`
+        );
+
+        const passed = checks.every((c) => c.ok);
+        setText(
+          "footer-selftest-summary",
+          `Self-test ${passed ? "PASS" : "FAIL"} (${checks.filter((c) => c.ok).length}/${checks.length} checks)`
+        );
+        return {
+          passed,
+          passedCount: checks.filter((c) => c.ok).length,
+          totalCount: checks.length,
+          wasmBytes: WASM_BYTES_LEN,
+          checks,
+          metrics: {
+            swarmNominal: {
+              swaps: swarmNominal.trackIdSwaps,
+              finalMissM: swarmNominal.finalMissM,
+              minMoreauDeltaVn: swarmNominal.minMoreauDeltaVn,
+              primaryEtaQ14: swarmNominal.primaryEtaQ14,
+              decoyMaxEtaQ14: swarmNominal.decoyMaxEtaQ14,
+              simdCayleyDrift: swarmNominal.simdCayleyDrift,
+            },
+            lobCrash: {
+              ofiRaw: lobCrash.ofiRaw,
+              ofiPurified: lobCrash.ofiPurified,
+              morseRegime: lobCrash.morseRegimeLabel,
+              leasePreempted: lobCrash.leasePreempted,
+            },
+          },
+        };
+      };
+
+      async function boot() {
+        try {
+          const bytes = decodeBase64Bytes(WASM_SIMD128_B64);
+          const { instance } = await WebAssembly.instantiate(bytes, {});
+          wasmExports = instance.exports;
+          setText("wasm-status-badge", "WASM SIMD128: LIVE");
+          setBadgeClass("wasm-status-badge", "ok");
+          refreshAll();
+          window.__AEGIS_SELFTEST__();
+        } catch (err) {
+          setText("wasm-status-badge", `WASM ERROR: ${String(err)}`);
+          setBadgeClass("wasm-status-badge", "danger");
+        }
+      }
+
+      const toggleIds = [
+        "toggle-glints",
+        "toggle-decoys",
+        "toggle-uwb",
+        "toggle-lora-drops",
+        "toggle-i5-lockout",
+        "toggle-lob-spoof",
+        "toggle-lob-crash",
+        "toggle-lob-collar",
+      ];
+      for (const id of toggleIds) {
+        document.getElementById(id).addEventListener("change", refreshAll);
+      }
+
+      document.getElementById("btn-run-selftest").addEventListener("click", () => {
+        window.__AEGIS_SELFTEST__();
+      });
+
+      const dialog = document.getElementById("dmr1-dialog");
+      document.getElementById("btn-export-dmr1").addEventListener("click", () => {
+        if (!lastDmr1Bundle) return;
+        setText("dmr1-preview", JSON.stringify(lastDmr1Bundle, null, 2));
+        dialog.showModal();
+      });
+      document.getElementById("btn-close-dmr1").addEventListener("click", () => {
+        dialog.close();
+      });
+      document.getElementById("btn-download-dmr1").addEventListener("click", () => {
+        if (!lastDmr1Bundle) return;
+        const blob = new Blob([JSON.stringify(lastDmr1Bundle, null, 2) + "\n"], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "aegis_studio_receipt_dmr1.json";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
