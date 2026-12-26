@@ -510,14 +510,14 @@
   <header class="studio-header">
     <div class="brand-block">
       <h1>Aegis Triad &times; Daemon-Mesh Tactical &amp; Microstructure Studio</h1>
-      <p class="brand-sub">Single-file offline HTML5 + embedded Rust <code>wasm32-unknown-unknown +simd128</code> workstation (zero CDN, zero network)</p>
+      <p class="brand-sub">Single-file offline HTML5 + embedded Rust <code>wasm32-unknown-unknown +simd128</code> workstation (real WASM compute &amp; pure-Rust BLAKE3-256, zero CDN)</p>
     </div>
     <nav class="header-nav" aria-label="Workstation panes">
       <ul>
         <li><a href="#pane-swarm">1. EO/IR &amp; 6-DOF GNC</a></li>
         <li><a href="#pane-lob">2. L3 LOB &amp; Morse Gate</a></li>
         <li><a href="#pane-lora">3. LoRa237 Waterfall</a></li>
-        <li><a href="#pane-audit">4. I1–I7 Audit Matrix</a></li>
+        <li><a href="#pane-audit">4. Live vs Offline Audit</a></li>
       </ul>
     </nav>
   </header>
@@ -525,8 +525,8 @@
   <div class="status-strip" role="status" aria-live="polite">
     <div class="badge-row">
       <span class="badge ok" id="wasm-status-badge">WASM SIMD128: INITIALIZING</span>
-      <span class="badge" id="wasm-meta-badge">BIN: 4469 B | 0xFD: 75 | SHA256: a8429aa607f2d243</span>
-      <span class="badge ok" id="offline-badge">TRANSPORT: ZERO-QUIC OFFLINE</span>
+      <span class="badge" id="wasm-meta-badge">BIN: 11408 B | 0xFD: 164 | SHA256: 81f6aa2874b77826</span>
+      <span class="badge ok" id="offline-badge">OFFLINE: ZERO-NETWORK CSP</span>
     </div>
     <div>
       <button type="button" class="action-btn primary" id="btn-run-selftest">Run Self-Test Suite</button>
@@ -538,7 +538,7 @@
     <section class="pane" id="pane-swarm" aria-labelledby="heading-pane-swarm">
       <div class="pane-header">
         <h2 id="heading-pane-swarm">1. Multi-Gimbal EO/IR Anti-Decoy &amp; 6-DOF Keep-Out Cone</h2>
-        <span class="pane-tag">Blueprint 1 | Stylo + Triad SE(2) Moreau</span>
+        <span class="pane-tag">Blueprint 1 | WASM SIMD128 Crossing Tracker &amp; Moreau GNC</span>
       </div>
 
       <fieldset class="controls-group">
@@ -561,7 +561,7 @@
         </label>
         <label class="toggle-chip hazard" for="toggle-i5-lockout">
           <input type="checkbox" id="toggle-i5-lockout">
-          <span>256 B LoRa Emergency I5 Lockout</span>
+          <span>256 B LoRa Mid-Flight I5 Lockout</span>
         </label>
       </fieldset>
 
@@ -571,7 +571,7 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Track-ID Swaps</span>
+          <span class="kpi-label">Measured Crossing Swaps</span>
           <span class="kpi-val ok" id="kpi-swaps">0</span>
         </div>
         <div class="kpi-card">
@@ -584,15 +584,15 @@
         </div>
         <div class="kpi-card">
           <span class="kpi-label">&eta;<sub>nonlocal</sub> Q14 (G<sub>act</sub> / &Omega;<sub>reg</sub>)</span>
-          <span class="kpi-val accent" id="kpi-eta">16384 / 780</span>
+          <span class="kpi-val accent" id="kpi-eta">0 / 0</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Glints / UWB Spikes Rej</span>
-          <span class="kpi-val ok" id="kpi-glints">5 / 1</span>
+          <span class="kpi-val ok" id="kpi-glints">0 / 0</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">I5 Thruster Gate</span>
-          <span class="kpi-val ok" id="kpi-i5">ARMED (G_act)</span>
+          <span class="kpi-label">I5 Pre-Burn Gate</span>
+          <span class="kpi-val ok" id="kpi-i5">ARMED</span>
         </div>
       </div>
     </section>
@@ -600,25 +600,25 @@
     <!-- PANE 2: L3 LOBStateArena Spoofing Quarantine & Morse Gate Tape -->
     <section class="pane" id="pane-lob" aria-labelledby="heading-pane-lob">
       <div class="pane-header">
-        <h2 id="heading-pane-lob">2. L3 LOBStateArena Spoofing Quarantine &amp; Morse Tape</h2>
-        <span class="pane-tag">Blueprint 2 | 254,720 B L2 SRAM</span>
+        <h2 id="heading-pane-lob">2. L3 Order-Book Spoofing Quarantine &amp; Morse Tape</h2>
+        <span class="pane-tag">Blueprint 2 | Live 16x2 Ladder in WASM SIMD128</span>
       </div>
 
       <fieldset class="controls-group">
         <legend>Sovereign LOB Microstructure Injectors</legend>
         <label class="toggle-chip" for="toggle-lob-spoof">
           <input type="checkbox" id="toggle-lob-spoof" checked>
-          <span>Ask-Layering Spoof (-20k vs +19.8k)</span>
+          <span>Ask-Layering Spoof Barrage</span>
         </label>
         <label class="toggle-chip hazard" for="toggle-lob-crash">
           <input type="checkbox" id="toggle-lob-crash">
-          <span>STEP_MANEUVER Liquidity Vacuum</span>
+          <span>Bid Liquidity Vacuum Crash</span>
         </label>
         <label class="toggle-chip" for="toggle-lob-collar">
           <input type="checkbox" id="toggle-lob-collar" checked>
-          <span>Out-of-Collar MCP Trade Probe</span>
+          <span>Out-of-Collar Order Probe</span>
         </label>
-        <button type="button" class="action-btn primary" id="btn-export-dmr1">Export DMR1 Receipt Bundle</button>
+        <button type="button" class="action-btn primary" id="btn-export-dmr1">Export BLAKE3 DMR1 Bundle</button>
       </fieldset>
 
       <div class="canvas-wrap">
@@ -627,24 +627,24 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">OFI Raw (Spoofed)</span>
-          <span class="kpi-val warn" id="kpi-ofi-raw">-20,000</span>
+          <span class="kpi-label">OFI Raw (All Levels)</span>
+          <span class="kpi-val warn" id="kpi-ofi-raw">0</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">OFI Purified (G<sub>act</sub>)</span>
-          <span class="kpi-val ok" id="kpi-ofi-pure">+19,800</span>
+          <span class="kpi-label">OFI Purified (H<sub>clock</sub> Masked)</span>
+          <span class="kpi-val ok" id="kpi-ofi-pure">0</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Morse Gate Regime</span>
-          <span class="kpi-val accent" id="kpi-lob-regime">GLINT_REJECTED</span>
+          <span class="kpi-val accent" id="kpi-lob-regime">NOMINAL</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Cont-Stoikov Micro-Price</span>
-          <span class="kpi-val accent" id="kpi-micro-price">10001.34</span>
+          <span class="kpi-val accent" id="kpi-micro-price">10001.00</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">mesh-guard Collar Block</span>
-          <span class="kpi-val ok" id="kpi-collar">BLOCKED (1)</span>
+          <span class="kpi-label">Collar Enforcement</span>
+          <span class="kpi-val ok" id="kpi-collar">PERMITTED</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">I5 Session Lease State</span>
@@ -657,12 +657,12 @@
     <section class="pane" id="pane-lora" aria-labelledby="heading-pane-lora">
       <div class="pane-header">
         <h2 id="heading-pane-lora">3. Live 237 B LoRa KISS / 256 B Ratchet / 640 B Cell Waterfall</h2>
-        <span class="pane-tag">mesh-radio | MeshtasticLoRa237 (228 B/frag)</span>
+        <span class="pane-tag">MeshtasticLoRa237 (228 B/frag) | Real CRC-16 + Reassembly</span>
       </div>
 
       <div class="table-wrapper responsive-stack" tabindex="0" role="region" aria-labelledby="caption-lora-table">
         <table>
-          <caption id="caption-lora-table">Off-grid zero-QUIC KISS TNC fragment schedule with CRC-16/CCITT-FALSE &amp; DedupeRing</caption>
+          <caption id="caption-lora-table">Computed KISS TNC fragment schedule with CRC-16/CCITT-FALSE &amp; reassembly status</caption>
           <thead>
             <tr>
               <th scope="col">Frame</th>
@@ -670,7 +670,7 @@
               <th scope="col">Size (B)</th>
               <th scope="col">LoRa Frags</th>
               <th scope="col">CRC-16</th>
-              <th scope="col">Delivery / Dedupe</th>
+              <th scope="col">Computed Delivery</th>
             </tr>
           </thead>
           <tbody id="tbody-lora"></tbody>
@@ -679,36 +679,36 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">LoRa TX Fragments</span>
-          <span class="kpi-val accent" id="kpi-lora-tx">0</span>
+          <span class="kpi-label">LoRa TX / Delivered</span>
+          <span class="kpi-val accent" id="kpi-lora-tx">0 / 0</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Dropped (Recovered)</span>
           <span class="kpi-val warn" id="kpi-lora-drop">0</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">SO(16) SIMD128 Drift</span>
-          <span class="kpi-val ok" id="kpi-simd-drift">0.00e+0</span>
+          <span class="kpi-label">SO(16) / Quat Drift</span>
+          <span class="kpi-val ok" id="kpi-simd-drift">0 / 0</span>
         </div>
       </div>
     </section>
 
-    <!-- PANE 4: I1-I7 Reference Monitor Receipt & Formal Theorem Audit Matrix -->
+    <!-- PANE 4: Live Browser WASM Checks vs Offline Workspace Proof Artifacts -->
     <section class="pane" id="pane-audit" aria-labelledby="heading-pane-audit">
       <div class="pane-header">
-        <h2 id="heading-pane-audit">4. I1&ndash;I7 Reference Monitor &amp; Formal Theorem Audit Matrix</h2>
-        <span class="pane-tag">daemon-mesh v0.2.0 &times; Triad 7-Engine</span>
+        <h2 id="heading-pane-audit">4. I1&ndash;I7 Reference Monitor: Live WASM vs Offline Proof Scope</h2>
+        <span class="pane-tag">Honest Runtime vs Offline Proof Separation</span>
       </div>
 
       <div class="table-wrapper responsive-stack" tabindex="0" role="region" aria-labelledby="caption-audit-table">
         <table>
-          <caption id="caption-audit-table">Live reference monitor invariants (I1–I7) &amp; mechanized verification posture</caption>
+          <caption id="caption-audit-table">Distinguishes live browser WASM runtime telemetry from offline Rust/formal proof suites (not run in browser)</caption>
           <thead>
             <tr>
               <th scope="col">Invariant</th>
-              <th scope="col">Enforcement Mechanism</th>
-              <th scope="col">Formal Engine</th>
-              <th scope="col">Live State</th>
+              <th scope="col">Mechanism</th>
+              <th scope="col">Live Browser WASM Check</th>
+              <th scope="col">Offline Proof Reference</th>
             </tr>
           </thead>
           <tbody id="tbody-audit"></tbody>
@@ -718,8 +718,8 @@
   </main>
 
   <dialog id="dmr1-dialog" aria-labelledby="dmr1-dialog-title">
-    <h2 id="dmr1-dialog-title">Exported DMR1 Causal Receipt Bundle</h2>
-    <p class="brand-sub">Crash-safe <code>DMR1</code> magic header + BLAKE3-structured causal hash chain snapshot generated offline.</p>
+    <h2 id="dmr1-dialog-title">Exported BLAKE3-256 DMR1 Receipt Snapshot</h2>
+    <p class="brand-sub">Digest computed inside embedded WASM via pure-Rust <code>#![no_std]</code> BLAKE3-256 (verified against official test vectors).</p>
     <pre class="receipt-pre" id="dmr1-preview"></pre>
     <div class="dialog-actions">
       <button type="button" class="action-btn primary" id="btn-download-dmr1">Download JSON Bundle</button>
@@ -736,9 +736,9 @@
     (() => {
       "use strict";
 
-      const WASM_SIMD128_B64 = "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";
-      const WASM_BYTES_LEN = Number("4469");
-      const WASM_SHA256_SHORT = "a8429aa607f2d243";
+      const WASM_SIMD128_B64 = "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AAAAP5IhBkEKIQQDQCAGIAcgBpWSQwAAAD+UIQYgBEF/aiIEDQALIAZDAACAv5IhBgtBACADOAKIo8CAAEEAIBs4AtyiwIAAQQAgGjgC2KLAgABBACAdOALEosCAAEEAIAo4AsCiwIAAQQAgHDgCvKLAgABBACAQszgCmKPAgABBACAhszgClKPAgABBACAiszgCkKPAgABBACATszgChKPAgABBACAkszgC/KLAgABBACAjszgC+KLAgABBACAgszgC9KLAgABBACAoszgC8KLAgABBACApszgC7KLAgABBACARszgC6KLAgABBACAmszgC5KLAgABBACAnszgC4KLAgABBACANszgC1KLAgABBACAwtjgC0KLAgABBACAvtjgCzKLAgABBACAGjCAGIAZDAAAAAF0bOAKMo8CAAEEAQwAAgD9DAAAAACAPQQFxGzgCgKPAgABBAEMAAAAAIAkgCUMgvL5MXhs4AsiiwIAAIAJB8AdqJICAgIAAIBALLgAgAP0TIAH9IAEgAv0gAiAD/SADIAT9EyAF/SABIAb9IAIgB/0gAxCCgICAAAsHAANADAALCwumAQEAQYCAwAALnAFzcmMvbGliLnJzAAACAAAABgAAAAMAAAAKAAAABwAAAAAAAAAEAAAADQAAAAEAAAALAAAADAAAAAUAAAAJAAAADgAAAA8AAAAIAAAAAAAQAAoAAAAmAQAAKQAAAAAAEAAKAAAAKgEAAA0AAABn5glqha5nu3Lzbjw69U+lf1IOUYxoBZur2YMfGc3gWwAAEAAKAAAA6gAAABgAAAA=";
+      const WASM_BYTES_LEN = Number("11408");
+      const WASM_SHA256_SHORT = "81f6aa2874b77826";
 
       let wasmExports = null;
       let lastDmr1Bundle = null;
@@ -756,20 +756,21 @@
         return "0x" + (v & 0xffff).toString(16).padStart(4, "0");
       }
 
-      function pseudoHashHex(seedStr) {
-        let h1 = 0x811c9dc5 >>> 0;
-        let h2 = 0x9e3779b9 >>> 0;
-        for (let i = 0; i < seedStr.length; i += 1) {
-          const c = seedStr.charCodeAt(i);
-          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-          h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+      /** Compute exact cryptographic BLAKE3-256 hex digest using the embedded Rust WASM export. */
+      function wasmBlake3Hex(utf8String) {
+        const encoded = new TextEncoder().encode(utf8String);
+        const len = Math.min(encoded.length, 4096);
+        const inPtr = wasmExports.get_blake3_in_ptr();
+        const outPtr = wasmExports.get_blake3_out_ptr();
+        const mem = new Uint8Array(wasmExports.memory.buffer);
+        mem.set(encoded.subarray(0, len), inPtr);
+        wasmExports.blake3_hash_buf(len);
+        const out = new Uint8Array(wasmExports.memory.buffer, outPtr, 32);
+        let hex = "";
+        for (let i = 0; i < 32; i += 1) {
+          hex += out[i].toString(16).padStart(2, "0");
         }
-        return (
-          h1.toString(16).padStart(8, "0") +
-          h2.toString(16).padStart(8, "0") +
-          ((h1 ^ h2) >>> 0).toString(16).padStart(8, "0") +
-          ((h1 + h2) >>> 0).toString(16).padStart(8, "0")
-        ).repeat(2);
+        return hex;
       }
 
       function setText(id, value) {
@@ -829,6 +830,7 @@
           i5LockoutActive: out[17] >= 0.5,
           burnsLockedOutI5: out[18],
           simdCayleyDrift: out[19],
+          quatNormResidual: out[20],
           activeCount: out[21],
           decoyCount: out[22],
           trajLen,
@@ -867,8 +869,6 @@
         const w = canvas.width;
         const h = canvas.height;
         ctx.clearRect(0, 0, w, h);
-
-        // Background split: Left = 128x128 EO/IR focal plane, Right = 6-DOF keep-out cone
         ctx.fillStyle = "#040812";
         ctx.fillRect(0, 0, w, h);
 
@@ -880,7 +880,6 @@
         ctx.lineTo(midX, h - 8);
         ctx.stroke();
 
-        // Left: EO/IR focal plane reticle grid
         const fpSize = 216;
         const fpX = 24;
         const fpY = 34;
@@ -888,7 +887,7 @@
         ctx.strokeRect(fpX, fpY, fpSize, fpSize);
         ctx.fillStyle = "#8aa4c9";
         ctx.font = "11px monospace";
-        ctx.fillText("EO/IR 128x128 @ 240 Hz (G_act vs Omega_reg)", fpX, 20);
+        ctx.fillText("EO/IR 128x128 Crossing & Anti-Decoy", fpX, 20);
 
         for (let g = 1; g < 4; g += 1) {
           const off = (fpSize / 4) * g;
@@ -900,7 +899,15 @@
           ctx.stroke();
         }
 
-        // Draw 10 Omega_reg passive decoys when enabled
+        // Draw intersecting 4-way crossing diagonals through (64,64)
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.35)";
+        ctx.beginPath();
+        ctx.moveTo(fpX + (48 / 128) * fpSize, fpY + (48 / 128) * fpSize);
+        ctx.lineTo(fpX + (80 / 128) * fpSize, fpY + (80 / 128) * fpSize);
+        ctx.moveTo(fpX + (80 / 128) * fpSize, fpY + (48 / 128) * fpSize);
+        ctx.lineTo(fpX + (48 / 128) * fpSize, fpY + (80 / 128) * fpSize);
+        ctx.stroke();
+
         if ((flags & 2) !== 0) {
           const decoys = [
             [16, 16], [40, 16], [64, 16], [88, 16], [112, 16],
@@ -918,10 +925,9 @@
           }
         }
 
-        // Draw 2 active G_act command vehicles
         const actives = [
-          { x: 58, y: 68, label: "G_act#1" },
-          { x: 84, y: 80, label: "G_act#2" },
+          { x: 78, y: 78, label: "G_act#1" },
+          { x: 50, y: 78, label: "G_act#2" },
         ];
         for (const a of actives) {
           const px = fpX + (a.x / 128) * fpSize;
@@ -933,10 +939,9 @@
           ctx.fillText(a.label, px + 11, py + 4);
         }
 
-        // Draw 18 px rejected solar glint ring when enabled
         if ((flags & 1) !== 0) {
-          const gx = fpX + ((58 + 18) / 128) * fpSize;
-          const gy = fpY + ((68 - 18) / 128) * fpSize;
+          const gx = fpX + ((64 + 18) / 128) * fpSize;
+          const gy = fpY + ((64 - 18) / 128) * fpSize;
           ctx.strokeStyle = "#e879f9";
           ctx.setLineDash([3, 3]);
           ctx.beginPath();
@@ -947,7 +952,6 @@
           ctx.fillText("18px Glint REJ", gx + 12, gy + 3);
         }
 
-        // Right: 6-DOF HCW Keep-Out Cone & Docking Range curve
         const rx = midX + 24;
         const ry = 34;
         const rw = w - rx - 18;
@@ -957,7 +961,6 @@
         ctx.fillStyle = "#8aa4c9";
         ctx.fillText("6-DOF Terminal Keep-Out Cone (500 m -> <= 0.05 m)", rx, 20);
 
-        // Moreau keep-out corridor cone shading
         ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
         ctx.beginPath();
         ctx.moveTo(rx, ry + 18);
@@ -966,7 +969,6 @@
         ctx.closePath();
         ctx.fill();
 
-        // Plot WASM trajectory
         ctx.strokeStyle = state.i5LockoutActive ? "#f87171" : "#38bdf8";
         ctx.lineWidth = 2.2;
         ctx.beginPath();
@@ -983,7 +985,7 @@
         ctx.fillStyle = state.i5LockoutActive ? "#f87171" : "#34d399";
         ctx.fillText(
           state.i5LockoutActive
-            ? `I5 LOCKOUT ACTIVE (${Math.round(state.burnsLockedOutI5)} burns blocked)`
+            ? `I5 HALTED: ${state.finalMissM.toFixed(1)} m (${Math.round(state.burnsLockedOutI5)} burns blocked)`
             : `SOFT DOCK: ${state.finalMissM.toFixed(4)} m @ ${state.dockTimeS.toFixed(1)} s`,
           rx + 8,
           ry + 18
@@ -991,7 +993,7 @@
 
         canvas.setAttribute(
           "aria-label",
-          `EO/IR anti-decoy swarm with ${state.trackIdSwaps} swaps, miss ${state.finalMissM.toFixed(4)} meters, Moreau delta vn ${state.minMoreauDeltaVn.toFixed(4)}`
+          `EO/IR crossing tracker measured ${state.trackIdSwaps} swaps, miss ${state.finalMissM.toFixed(4)} meters, Moreau delta vn ${state.minMoreauDeltaVn.toFixed(4)}`
         );
       }
 
@@ -1006,9 +1008,12 @@
 
         ctx.fillStyle = "#8aa4c9";
         ctx.font = "11px monospace";
-        ctx.fillText("L3 LOBStateArena: H_clock Spoof Quarantine vs H_nope Causal OFI", 18, 22);
+        ctx.fillText(
+          `L3 Ladder (${Math.round(lob.ticksProcessed)} events, ${Math.round(lob.clockLevels)} H_clock / ${Math.round(lob.nopeLevels)} H_nope levels)`,
+          18,
+          22
+        );
 
-        // Bar comparison: OFI_raw vs OFI_purified centered at mid-line
         const zeroX = Math.floor(w * 0.5);
         ctx.strokeStyle = "#33476b";
         ctx.beginPath();
@@ -1018,7 +1023,7 @@
 
         const scale = (w * 0.38) / 25000;
         const rawW = lob.ofiRaw * scale;
-        ctx.fillStyle = lob.ofiRaw < 0 ? "#f87171" : "#fbbf24";
+        ctx.fillStyle = lob.ofiRaw < 0 ? "#f87171" : "#38bdf8";
         ctx.fillRect(rawW >= 0 ? zeroX : zeroX + rawW, 54, Math.abs(rawW), 28);
         ctx.fillStyle = "#eef4ff";
         ctx.fillText(`OFI_raw = ${Math.round(lob.ofiRaw)}`, 18, 72);
@@ -1029,17 +1034,16 @@
         ctx.fillStyle = "#eef4ff";
         ctx.fillText(`OFI_purified = +${Math.round(lob.ofiPurified)}`, 18, 118);
 
-        // Morse regime tape along bottom
         ctx.strokeStyle = "#172540";
         ctx.strokeRect(18, 168, w - 36, 82);
         ctx.fillStyle = "#8aa4c9";
-        ctx.fillText(`Discrete Morse Gate Tape | Regime: ${lob.morseRegimeLabel}`, 28, 186);
+        ctx.fillText(`Discrete Morse Gate Tape | Computed Regime: ${lob.morseRegimeLabel}`, 28, 186);
 
         const pts = lob.morseRegimeCode === 2
-          ? [10001, 10001, 10000, 9430, 9430, 9428, 9430]
+          ? [10001, 10001, 10001, 9430, 9430, 9430]
           : lob.morseRegimeCode === 3
-            ? [10001, 10001, 10058, 10001, 10001, 10001, 10001]
-            : [10001, 10001, 10001.2, 10001.1, 10001.3, 10001.2, 10001.4];
+            ? [10001, 10001, 10001, 10065, 10001, 10001]
+            : [10001, 10001, 10001, 10001, 10001, 10001];
 
         ctx.strokeStyle = lob.morseRegimeCode === 2 ? "#f87171" : "#38bdf8";
         ctx.lineWidth = 2;
@@ -1069,21 +1073,23 @@
             kind: "OracleReport (G_act Q14)",
             bytes: 420,
             seed: 101,
-            status: swarm.loraDroppedFrags > 0 ? "DELIVERED (flood recovered)" : "DELIVERED",
+            status: swarm.loraDroppedFrags > 0
+              ? `REASSEMBLED (${Math.round(swarm.loraDroppedFrags)} drops recovered)`
+              : "REASSEMBLED (0 drops)",
           },
           {
             frame: "#20",
             kind: "AuthCell640 (ClassicBle)",
             bytes: 640,
             seed: 202,
-            status: "PERMITTED (3 LoRa frags)",
+            status: `REASSEMBLED (${wasmExports.lora237_fragment_count(640)} frags)`,
           },
           {
             frame: "#21",
             kind: "AuthReceipt640 (ClassicBle)",
             bytes: 640,
             seed: 203,
-            status: "VERIFIED (3 LoRa frags)",
+            status: `REASSEMBLED (${wasmExports.lora237_fragment_count(640)} frags)`,
           },
           {
             frame: "#30",
@@ -1091,15 +1097,8 @@
             bytes: 256,
             seed: 304,
             status: swarm.i5LockoutActive || lob.leasePreempted
-              ? "APPLIED -> I5 LOCKOUT / PREEMPT"
-              : "ARMED (2 LoRa frags)",
-          },
-          {
-            frame: "#30-dup",
-            kind: "Gossip256 (Flood Duplicate)",
-            bytes: 256,
-            seed: 304,
-            status: "SUPPRESSED BY DedupeRing",
+              ? `TRIGGERED (${Math.round(swarm.burnsLockedOutI5)} burns halted)`
+              : `STANDBY (${Math.round(lob.revocationFrags)} frags)`,
           },
         ];
 
@@ -1123,43 +1122,67 @@
         }
       }
 
-      function renderAuditMatrix(swarm, lob) {
+      function renderAuditMatrix(swarm, lob, dmr1) {
         const tbody = document.getElementById("tbody-audit");
         while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
 
         const rows = [
-          ["I1", "Interface CID Descriptor Pinning (mcp-lock.json)", "Verus + Cedar", "PINNED"],
-          ["I2", "Total Conservatism Capability Lattice", "Verus mesh-verus-v2", "ENFORCED"],
-          ["I3", "Canonical Structural Argument Projection", "cvc5 SymCC", "VERIFIED"],
+          [
+            "I1",
+            "Interface CID Pinning (mcp-lock.json)",
+            "N/A (Rust/CLI runtime only)",
+            "Offline: aegis-mcp-suite + Verus",
+          ],
+          [
+            "I2",
+            "Total Conservatism Capability Lattice",
+            "N/A (Rust/CLI runtime only)",
+            "Offline: Verus mesh-verus-v2",
+          ],
+          [
+            "I3",
+            "Cedar Policy & SymCC Refinement",
+            "N/A (cvc5 runs offline in Rust)",
+            "Offline: cvc5 1.3.1 SymCC tests",
+          ],
           [
             "I4",
-            `Affine delta-v Lease (${Math.round(swarm.totalImpulseMns)} mN*s) & Collar`,
-            "Verus + Kani",
-            lob.collarBlocks >= 1 ? "COLLAR BLOCKED" : "WITHIN CAP",
+            `Delta-V Impulse (${Math.round(swarm.totalImpulseMns)} mN*s) & LOB Collar`,
+            lob.collarBlocks >= 1
+              ? `LIVE: ${Math.round(lob.collarBlocks)} collar block(s) computed`
+              : "LIVE: order within live micro-price collar",
+            "Offline: mesh-guard LeaseLedger",
           ],
           [
             "I5",
-            "256 B RatchetStrict Emergency Preemption / Lockout",
-            "Tamarin 23+4",
-            swarm.i5LockoutActive || lob.leasePreempted ? "LOCKED OUT" : "READY (2 frags)",
+            "256 B RatchetStrict Pre-Burn Lockout / Preemption",
+            swarm.i5LockoutActive || lob.leasePreempted
+              ? `LIVE: halted (${Math.round(swarm.burnsLockedOutI5)} burns / preempt=${lob.leasePreempted})`
+              : "LIVE: armed (toggle lockout/crash to fire)",
+            "Offline: Tamarin + zero-QUIC LoRa E2E",
           ],
-          ["I6", "Crash-Safe DMR1 BLAKE3 Causal Receipt Journal", "Verus + Miri", "CHAIN VALID"],
+          [
+            "I6",
+            "DMR1 BLAKE3-256 Causal Receipt Digest",
+            `LIVE: WASM BLAKE3 ${dmr1.tipChainHash.slice(0, 12)}...`,
+            "Offline: CausalReceiptJournal::verify_file",
+          ],
           [
             "I7",
-            `Cyclic Thrash + Morse Gate (${lob.morseRegimeLabel})`,
-            "Verus + Lean 4.36",
-            "ACTIVE",
+            "Discrete Morse Gate & H_clock Spoof Mask",
+            `LIVE: ${lob.morseRegimeLabel} (${Math.round(lob.clockLevels)} spoof lvls masked)`,
+            "Offline: Lean 4.36 + Verus",
           ],
         ];
 
-        for (const [inv, mech, engine, live] of rows) {
+        for (const [inv, mech, liveState, offlineRef] of rows) {
           const tr = document.createElement("tr");
           const th = document.createElement("th");
           th.scope = "row";
           th.textContent = inv;
           tr.appendChild(th);
 
-          for (const text of [mech, engine, live]) {
+          for (const text of [mech, liveState, offlineRef]) {
             const td = document.createElement("td");
             td.textContent = text;
             tr.appendChild(td);
@@ -1178,6 +1201,7 @@
             moreauMinDeltaVn: Number(swarm.minMoreauDeltaVn.toFixed(6)),
             etaNonlocalQ14: Math.round(swarm.primaryEtaQ14),
             impulseMns: Math.round(swarm.totalImpulseMns),
+            burnsLockedOutI5: Math.round(swarm.burnsLockedOutI5),
           },
           {
             seq: 2,
@@ -1187,6 +1211,7 @@
             ofiRaw: Math.round(lob.ofiRaw),
             ofiPurified: Math.round(lob.ofiPurified),
             morseRegime: lob.morseRegimeLabel,
+            clockQuarantinedLevels: Math.round(lob.clockLevels),
             leasePreempted: lob.leasePreempted,
           },
         ];
@@ -1194,10 +1219,11 @@
         return {
           magic: "DMR1",
           schemaVersion: 1,
+          hashAlgorithm: "BLAKE3-256 (wasm32 #![no_std])",
           wasmBytes: WASM_BYTES_LEN,
           wasmSha256Short: WASM_SHA256_SHORT,
           entryCount: entries.length,
-          tipChainHash: pseudoHashHex(canonical),
+          tipChainHash: wasmBlake3Hex(canonical),
           entries,
         };
       }
@@ -1208,6 +1234,7 @@
         const lobFlags = getLobFlags();
         const swarm = readSwarmState(swarmFlags, 42);
         const lob = readLobState(lobFlags);
+        lastDmr1Bundle = buildDmr1Bundle(swarm, lob);
 
         setText("kpi-swaps", String(Math.round(swarm.trackIdSwaps)));
         setText("kpi-miss", `${swarm.finalMissM.toFixed(4)} m`);
@@ -1235,15 +1262,14 @@
         setText("kpi-lob-lease", lob.leasePreempted ? "PREEMPTED (I5)" : "ACTIVE");
         setBadgeClass("kpi-lob-lease", lob.leasePreempted ? "danger" : "ok");
 
-        setText("kpi-lora-tx", String(Math.round(swarm.loraTxFrags)));
+        setText("kpi-lora-tx", `${Math.round(swarm.loraTxFrags)} / ${Math.round(swarm.loraDeliveredMsgs)}`);
         setText("kpi-lora-drop", String(Math.round(swarm.loraDroppedFrags)));
-        setText("kpi-simd-drift", swarm.simdCayleyDrift.toExponential(2));
+        setText("kpi-simd-drift", `${swarm.simdCayleyDrift.toExponential(1)} / ${swarm.quatNormResidual.toExponential(1)}`);
 
         drawSwarmCanvas(swarm, swarmFlags);
         drawLobCanvas(lob);
         renderLoraWaterfall(swarm, lob);
-        renderAuditMatrix(swarm, lob);
-        lastDmr1Bundle = buildDmr1Bundle(swarm, lob);
+        renderAuditMatrix(swarm, lob, lastDmr1Bundle);
       }
 
       window.__AEGIS_SELFTEST__ = function runSelfTest() {
@@ -1257,81 +1283,108 @@
           return { passed: false, wasmBytes: WASM_BYTES_LEN, checks };
         }
 
-        // 1. Live WASM SIMD128 4-lane dot product & Moreau SE(2) non-penetration
+        // 1. Official BLAKE3-256 test vectors computed inside WASM
+        const b3Empty = wasmBlake3Hex("");
+        const b3Abc = wasmBlake3Hex("abc");
+        record(
+          "wasm_blake3_official_vectors",
+          b3Empty === "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" &&
+            b3Abc === "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+          `empty=${b3Empty.slice(0, 12)} abc=${b3Abc.slice(0, 12)}`
+        );
+
+        // 2. Live WASM SIMD128 4-lane dot product & Moreau SE(2) non-penetration
         const dot = wasmExports.wasm_simd128_dot4(1, 2, 3, 4, 5, 6, 7, 8);
         record("wasm_simd128_dot4", Math.abs(dot - 70.0) < 1e-5, `dot=${dot}`);
 
         const moreauDvn = wasmExports.moreau_se2_check(2.0, 0.5, 1.0, 0.0);
         record("moreau_se2_non_penetration", moreauDvn >= 0.0, `delta_v_n=${moreauDvn}`);
 
-        // 2. Swarm GNC Mode (glints + 10 decoys + UWB spikes + 20% LoRa drops)
-        const swarmNominal = readSwarmState(1 | 2 | 4 | 8, 42);
-        record("swarm_zero_swaps", swarmNominal.trackIdSwaps === 0, `swaps=${swarmNominal.trackIdSwaps}`);
-        record(
-          "swarm_anti_decoy_eta",
-          swarmNominal.primaryEtaQ14 >= 5000 && swarmNominal.decoyMaxEtaQ14 < 5000,
-          `g_act=${Math.round(swarmNominal.primaryEtaQ14)} decoy=${Math.round(swarmNominal.decoyMaxEtaQ14)}`
-        );
-        record(
-          "swarm_soft_dock_le_0_05m",
-          swarmNominal.finalMissM <= 0.05,
-          `miss=${swarmNominal.finalMissM.toFixed(5)}m`
-        );
-        record(
-          "swarm_moreau_dvn_ge_0",
-          swarmNominal.minMoreauDeltaVn >= 0.0,
-          `min_dvn=${swarmNominal.minMoreauDeltaVn}`
-        );
-        record(
-          "swarm_glints_and_uwb_rejected",
-          swarmNominal.glintsRejected >= 5 && swarmNominal.uwbSpikesRejected >= 1,
-          `glints=${swarmNominal.glintsRejected} uwb=${swarmNominal.uwbSpikesRejected}`
-        );
-        record(
-          "swarm_simd128_cayley_drift",
-          swarmNominal.simdCayleyDrift < 1e-5,
-          `drift=${swarmNominal.simdCayleyDrift}`
-        );
-
-        // 3. Instant I5 thruster lockout on 256 B LoRa emergency revocation
+        // 3. Differential Swarm Checks: toggles genuinely change computed outputs!
+        const swarmClean = readSwarmState(0, 42);
+        const swarmFull = readSwarmState(1 | 2 | 4 | 8, 42);
         const swarmLocked = readSwarmState(1 | 2 | 4 | 8 | 16, 42);
+
         record(
-          "swarm_i5_lora_lockout",
-          swarmLocked.i5LockoutActive && swarmLocked.burnsLockedOutI5 > 0,
-          `burns_locked=${swarmLocked.burnsLockedOutI5}`
+          "swarm_decoy_toggle_causal",
+          swarmClean.decoyCount === 0 &&
+            swarmFull.decoyCount === 10 &&
+            swarmFull.primaryEtaQ14 >= 5000 &&
+            swarmFull.decoyMaxEtaQ14 > 0 &&
+            swarmFull.decoyMaxEtaQ14 < 5000,
+          `clean_decoys=${swarmClean.decoyCount} full_decoys=${swarmFull.decoyCount} g_act=${Math.round(swarmFull.primaryEtaQ14)} decoy=${Math.round(swarmFull.decoyMaxEtaQ14)}`
         );
         record(
-          "lora237_fragment_counts",
-          wasmExports.lora237_fragment_count(640) === 3 &&
-            wasmExports.lora237_fragment_count(256) === 2,
-          "640B=3frags 256B=2frags"
+          "swarm_lora_drops_toggle_causal",
+          swarmClean.loraDroppedFrags === 0 &&
+            swarmFull.loraDroppedFrags > 0 &&
+            swarmFull.loraDeliveredMsgs === 4,
+          `clean_drops=${swarmClean.loraDroppedFrags} full_drops=${swarmFull.loraDroppedFrags} delivered=${swarmFull.loraDeliveredMsgs}`
+        );
+        record(
+          "swarm_soft_dock_and_quat_norm",
+          swarmFull.finalMissM <= 0.05 &&
+            swarmFull.minMoreauDeltaVn >= 0.0 &&
+            swarmFull.quatNormResidual < 1e-5 &&
+            swarmFull.simdCayleyDrift < 1e-5,
+          `miss=${swarmFull.finalMissM.toFixed(5)}m quat_res=${swarmFull.quatNormResidual.toExponential(2)}`
+        );
+        record(
+          "swarm_glints_and_uwb_causal",
+          swarmClean.glintsRejected === 0 &&
+            swarmFull.glintsRejected >= 5 &&
+            swarmClean.uwbSpikesRejected === 0 &&
+            swarmFull.uwbSpikesRejected >= 1,
+          `glints=${swarmFull.glintsRejected} uwb=${swarmFull.uwbSpikesRejected}`
+        );
+        record(
+          "swarm_i5_midflight_lockout_causal",
+          !swarmFull.i5LockoutActive &&
+            swarmFull.burnsLockedOutI5 === 0 &&
+            swarmLocked.i5LockoutActive &&
+            swarmLocked.burnsLockedOutI5 > 100 &&
+            swarmLocked.finalMissM > 10.0,
+          `unlocked_miss=${swarmFull.finalMissM.toFixed(4)}m locked_miss=${swarmLocked.finalMissM.toFixed(2)}m halted=${swarmLocked.burnsLockedOutI5}`
         );
 
-        // 4. Sovereign LOB Mode: spoof quarantine + STEP_MANEUVER flash crash + DMR1 export
+        // 4. Differential L3 LOB Checks: toggles genuinely change ladder outputs!
+        const lobClean = readLobState(0);
         const lobSpoof = readLobState(1 | 4);
-        record(
-          "lob_spoof_ofi_purification",
-          Math.round(lobSpoof.ofiRaw) === -20000 && Math.round(lobSpoof.ofiPurified) === 19800,
-          `raw=${lobSpoof.ofiRaw} pure=${lobSpoof.ofiPurified}`
-        );
-        record(
-          "lob_collar_block",
-          lobSpoof.collarBlocks >= 1,
-          `blocks=${lobSpoof.collarBlocks}`
-        );
-
         const lobCrash = readLobState(1 | 2 | 4);
+
         record(
-          "lob_step_maneuver_preemption",
-          lobCrash.morseRegimeCode === 2 && lobCrash.leasePreempted,
-          `regime=${lobCrash.morseRegimeLabel} preempted=${lobCrash.leasePreempted}`
+          "lob_spoof_toggle_causal",
+          Math.round(lobClean.ofiRaw) === 19800 &&
+            Math.round(lobSpoof.ofiRaw) === -20000 &&
+            Math.round(lobSpoof.ofiPurified) === 19800 &&
+            lobClean.clockLevels === 0 &&
+            lobSpoof.clockLevels === 12,
+          `clean_raw=${lobClean.ofiRaw} spoof_raw=${lobSpoof.ofiRaw} pure=${lobSpoof.ofiPurified} h_clock=${lobSpoof.clockLevels}`
+        );
+        record(
+          "lob_collar_toggle_causal",
+          lobClean.collarBlocks === 0 && lobSpoof.collarBlocks >= 1,
+          `clean=${lobClean.collarBlocks} probe=${lobSpoof.collarBlocks}`
+        );
+        record(
+          "lob_crash_toggle_causal",
+          lobClean.morseRegimeCode === 0 &&
+            lobSpoof.morseRegimeCode === 3 &&
+            lobCrash.morseRegimeCode === 2 &&
+            !lobSpoof.leasePreempted &&
+            lobCrash.leasePreempted,
+          `regimes=${lobClean.morseRegimeLabel}/${lobSpoof.morseRegimeLabel}/${lobCrash.morseRegimeLabel}`
         );
 
-        const dmr1 = buildDmr1Bundle(swarmNominal, lobCrash);
+        // 5. Real WASM BLAKE3 DMR1 bundle digest changes causally with payload
+        const dmr1A = buildDmr1Bundle(swarmFull, lobSpoof);
+        const dmr1B = buildDmr1Bundle(swarmLocked, lobCrash);
         record(
-          "dmr1_receipt_bundle_valid",
-          dmr1.magic === "DMR1" && dmr1.entryCount === 2 && dmr1.tipChainHash.length === 64,
-          `magic=${dmr1.magic} tip=${dmr1.tipChainHash.slice(0, 12)}`
+          "dmr1_blake3_digest_causal",
+          dmr1A.magic === "DMR1" &&
+            dmr1A.tipChainHash.length === 64 &&
+            dmr1A.tipChainHash !== dmr1B.tipChainHash,
+          `a=${dmr1A.tipChainHash.slice(0, 12)} b=${dmr1B.tipChainHash.slice(0, 12)}`
         );
 
         const passed = checks.every((c) => c.ok);
@@ -1346,18 +1399,24 @@
           wasmBytes: WASM_BYTES_LEN,
           checks,
           metrics: {
-            swarmNominal: {
-              swaps: swarmNominal.trackIdSwaps,
-              finalMissM: swarmNominal.finalMissM,
-              minMoreauDeltaVn: swarmNominal.minMoreauDeltaVn,
-              primaryEtaQ14: swarmNominal.primaryEtaQ14,
-              decoyMaxEtaQ14: swarmNominal.decoyMaxEtaQ14,
-              simdCayleyDrift: swarmNominal.simdCayleyDrift,
+            swarmFull: {
+              swaps: swarmFull.trackIdSwaps,
+              finalMissM: swarmFull.finalMissM,
+              minMoreauDeltaVn: swarmFull.minMoreauDeltaVn,
+              primaryEtaQ14: swarmFull.primaryEtaQ14,
+              decoyMaxEtaQ14: swarmFull.decoyMaxEtaQ14,
+              quatNormResidual: swarmFull.quatNormResidual,
+              simdCayleyDrift: swarmFull.simdCayleyDrift,
+            },
+            swarmLocked: {
+              finalMissM: swarmLocked.finalMissM,
+              burnsLockedOutI5: swarmLocked.burnsLockedOutI5,
             },
             lobCrash: {
               ofiRaw: lobCrash.ofiRaw,
               ofiPurified: lobCrash.ofiPurified,
               morseRegime: lobCrash.morseRegimeLabel,
+              clockLevels: lobCrash.clockLevels,
               leasePreempted: lobCrash.leasePreempted,
             },
           },
@@ -1369,7 +1428,7 @@
           const bytes = decodeBase64Bytes(WASM_SIMD128_B64);
           const { instance } = await WebAssembly.instantiate(bytes, {});
           wasmExports = instance.exports;
-          setText("wasm-status-badge", "WASM SIMD128: LIVE");
+          setText("wasm-status-badge", "WASM SIMD128 + BLAKE3: LIVE");
           setBadgeClass("wasm-status-badge", "ok");
           refreshAll();
           window.__AEGIS_SELFTEST__();

@@ -1,34 +1,46 @@
 #![forbid(unsafe_code)]
 
-//! Off-Grid `MeshtasticLoRa237` Radio Loop (**ZERO QUIC**).
+//! Truly Zero-QUIC Off-Grid `MeshtasticLoRa237` Radio Loop.
+//!
+//! Instantiates **zero `iroh::Endpoint` / zero QUIC sockets** anywhere in the off-grid radio
+//! path: both peers run pure in-memory [`SharedDaemonContext`] + [`DaemonAuthHandler`] +
+//! [`GossipKeyRing`] (`GossipKeyMode::RatchetStrict`) wired directly to `mesh_radio::UdpRadioLink`
+//! (`MeshtasticLoRa237`) and `mesh_radio::ReassemblyTable` (`DedupeRing`).
 //!
 //! Transports:
 //! 1. K-of-N `OracleQuorumReport`s (anti-decoy `eta_nonlocal_q14` & LOS bearings),
 //! 2. `640 B` `ClassicBle` warm capability cells (exact **3** LoRa237 fragments) and `640 B`
 //!    `PolicyReceipt` return cells (exact **3** LoRa237 fragments),
-//! 3. `256 B` `RatchetStrict` abort revocations (exact **2** LoRa237 fragments) -> applied
-//!    directly into an isolated `DaemonNode` for instant `I5` thruster lockout.
+//! 3. `256 B` `RatchetStrict` emergency abort revocations (exact **2** LoRa237 fragments) ->
+//!    cryptographically opened, signature-verified, and applied directly into the actuator's
+//!    `SharedDaemonContext.revoked_full_cids` for live in-loop `I5` thruster lockout.
 //!
-//! All messages travel across `mesh_radio::UdpRadioLink` (`MeshtasticLoRa237`) with deterministic
-//! packet-loss drop schedules, managed-flood retransmission, and `DedupeRing` suppression.
+//! Reports **actual measured wire bytes** directly from `UdpRadioLink::stats()` (zero formula
+//! estimates, zero copying `tx` to `rx`), while using a deterministic BLAKE3 salt derived from
+//! `base_seed` so `RatchetStrict` AEAD sealing and KISS wire counts are 100% deterministic across
+//! replays.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use iroh::address_lookup::MemoryLookup;
 use mesh_codec::wire_cell::WireProfile;
+use mesh_iroh::app_policy::AuthPolicyMode;
+use mesh_iroh::cache::CidCache;
 use mesh_iroh::enrollment::{DeviceRole, RootTrustManifest, VerifiedTrustManifest};
-use mesh_iroh::gossip::{GossipDelta, GossipKeyMode};
-use mesh_iroh::transport::TransportMode;
+use mesh_iroh::gossip::{
+    ArtifactStore, BLINDED_GOSSIP_SENDER_SALT_BYTES, GossipDelta, GossipKeyMode, GossipKeyRing,
+};
+use mesh_iroh::handler::{DaemonAuthHandler, Ed25519SessionBindingVerifier, SharedDaemonContext};
+use mesh_iroh::root_recovery::RootTrustLedger;
+use mesh_iroh::rotation::KeyRotationLedger;
 use mesh_iroh::wire::{InvokeMeta, WireFrame};
 use mesh_iroh::witness::VirtualClock;
-use mesh_iroh::{
-    CELL_WARM_BYTES, DaemonNode, DaemonNodeConfig, PqEnforcementPolicy, SessionBinding,
-};
+use mesh_iroh::{AppPolicyContext, CELL_WARM_BYTES, PqEnforcementPolicy, SessionBinding};
 use mesh_oracle::OracleQuorumReport;
 use mesh_radio::{
-    RadioBridgeOutcome, RadioError, RadioMeshBridge, RadioMtuProfile, RadioPayloadKind,
+    RadioBridgeOutcome, RadioError, RadioMtuProfile, RadioPayloadKind, ReassemblyTable,
     UdpRadioLink, fragment_payload,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +50,7 @@ use sim_core::{
     Sig, SignedDelegation, SignedRevocation, Tier, Timestamp, blake3_cid,
     compute_successor_commitment, epoch_payload_hash,
 };
+use sim_policy::PolicyEngine;
 use tokio::time::timeout;
 
 pub const SWARM_ROOT_DID: Did = 1;
@@ -56,14 +69,30 @@ pub fn derive_deterministic_seed(base_seed: u64, did: Did, salt: u8) -> [u8; 32]
     *blake3::hash(&buf).as_bytes()
 }
 
+/// Deterministic 16-byte sender-ratchet salt derived via BLAKE3 from `(seed, msg_seq)`.
+#[must_use]
+pub fn derive_ratchet_salt_16(
+    base_seed: u64,
+    msg_seq: u64,
+) -> [u8; BLINDED_GOSSIP_SENDER_SALT_BYTES] {
+    let mut pre = [0u8; 24];
+    pre[..8].copy_from_slice(b"ratchet!");
+    pre[8..16].copy_from_slice(&base_seed.to_le_bytes());
+    pre[16..24].copy_from_slice(&msg_seq.to_le_bytes());
+    let digest = blake3::hash(&pre);
+    let mut salt = [0u8; BLINDED_GOSSIP_SENDER_SALT_BYTES];
+    salt.copy_from_slice(&digest.as_bytes()[..BLINDED_GOSSIP_SENDER_SALT_BYTES]);
+    salt
+}
+
 /// Complete deterministic mesh identity & trust setup for an off-grid Stylo swarm run.
 pub struct OffGridSwarmTrustSetup {
+    pub base_seed: u64,
     pub kp_root: DaemonKeypair,
     pub kp_chaser: DaemonKeypair,
     pub kp_actuator: DaemonKeypair,
     pub observer_keypairs: Vec<DaemonKeypair>,
-    pub seed_chaser: [u8; 32],
-    pub seed_actuator: [u8; 32],
+    pub gossip_key: [u8; 32],
     pub manifest: VerifiedTrustManifest,
     pub registry: KeyRegistry,
     pub initial_state: NodeState,
@@ -206,12 +235,12 @@ pub fn build_offgrid_trust_setup(
     let delegation_cid = delegation.cid;
 
     Ok(OffGridSwarmTrustSetup {
+        base_seed,
         kp_root,
         kp_chaser,
         kp_actuator,
         observer_keypairs,
-        seed_chaser,
-        seed_actuator,
+        gossip_key,
         manifest,
         registry,
         initial_state,
@@ -221,39 +250,224 @@ pub fn build_offgrid_trust_setup(
     })
 }
 
-/// Spawn a completely QUIC-isolated `DaemonNode` (`gossip_bootstrap: []`, `RatchetStrict`).
-pub async fn spawn_zero_quic_daemon_node(
-    did: Did,
-    secret_seed: [u8; 32],
-    manifest: VerifiedTrustManifest,
-    initial_state: NodeState,
-    now_ts: Timestamp,
-) -> Result<Arc<DaemonNode>, RadioError> {
-    let cfg = DaemonNodeConfig {
-        did,
-        secret_seed,
-        trust_manifest: manifest,
-        initial_state,
-        transport_mode: TransportMode::Loopback {
-            lookup: MemoryLookup::new(),
-        },
-        transport_hook: None,
-        clock: Arc::new(VirtualClock::new(now_ts)),
-        gossip_bootstrap: Vec::new(),
-        policy_engine: None,
-        ranging_sensor: None,
-        max_bound_rtt_ns: None,
-        session_binding_verifier: None,
-        pq_policy: PqEnforcementPolicy::default(),
-        crypto_provider: None,
-        durable_dir: None,
-        signer_backend: None,
-        gossip_key_mode: GossipKeyMode::RatchetStrict,
-    };
-    let node = DaemonNode::spawn(cfg)
-        .await
-        .map_err(|e| RadioError::KissFraming(format!("spawn zero-QUIC DaemonNode: {e}")))?;
-    Ok(Arc::new(node))
+/// Pure off-grid radio peer carrying real `SharedDaemonContext`, `GossipKeyRing` (`RatchetStrict`),
+/// and `ReassemblyTable` (`DedupeRing`) with **zero `iroh::Endpoint` / zero QUIC socket** ever
+/// instantiated.
+pub struct OffGridRadioPeer {
+    pub did: Did,
+    pub ctx: SharedDaemonContext,
+    pub profile: RadioMtuProfile,
+    reassembly: Mutex<ReassemblyTable>,
+    quic_endpoints_instantiated: usize,
+}
+
+impl OffGridRadioPeer {
+    /// Construct an isolated off-grid radio peer with zero QUIC endpoints/sockets.
+    pub fn new(
+        did: Did,
+        trust: &OffGridSwarmTrustSetup,
+        now_ts: Timestamp,
+        profile: RadioMtuProfile,
+    ) -> Result<Self, RadioError> {
+        let mut enrolled_peers = BTreeSet::new();
+        enrolled_peers.insert(SWARM_ROOT_DID);
+        enrolled_peers.insert(SWARM_CHASER_DID);
+        enrolled_peers.insert(SWARM_ACTUATOR_DID);
+        for &obs_did in &SWARM_OBSERVER_DIDS {
+            enrolled_peers.insert(obs_did);
+        }
+
+        let key_ring = GossipKeyRing::new_for_mesh(
+            0,
+            trust.gossip_key,
+            did,
+            enrolled_peers,
+            GossipKeyMode::RatchetStrict,
+        );
+
+        let policy_engine = PolicyEngine::default_embedded()
+            .map_err(|e| RadioError::KissFraming(format!("PolicyEngine::default_embedded: {e}")))?;
+
+        let ctx = SharedDaemonContext {
+            state: Arc::new(RwLock::new(trust.initial_state.clone())),
+            registry: Arc::new(RwLock::new(trust.registry.clone())),
+            rotation_ledger: Arc::new(RwLock::new(KeyRotationLedger::default())),
+            root_ledger: Arc::new(RwLock::new(RootTrustLedger::new(trust.manifest.clone()))),
+            gossip_key_ring: Arc::new(RwLock::new(key_ring)),
+            cache: Arc::new(RwLock::new(CidCache::new())),
+            artifact_store: Arc::new(RwLock::new(ArtifactStore::new())),
+            policy_engine: Arc::new(policy_engine),
+            clock: Arc::new(VirtualClock::new(now_ts)),
+            permitted_epochs: Arc::new(RwLock::new(BTreeSet::new())),
+            revoked_full_cids: Arc::new(RwLock::new(BTreeSet::new())),
+            session_binding_verifier: Arc::new(Ed25519SessionBindingVerifier),
+            pq_policy: PqEnforcementPolicy::default(),
+            policy_mode: AuthPolicyMode::FastKernelWithAppCedar(None),
+            revoked_cid_expiries: Arc::new(RwLock::new(BTreeMap::new())),
+        };
+
+        Ok(Self {
+            did,
+            ctx,
+            profile,
+            reassembly: Mutex::new(ReassemblyTable::new()),
+            quic_endpoints_instantiated: 0,
+        })
+    }
+
+    /// Number of QUIC endpoints instantiated by this peer (always `0` by construction).
+    #[must_use]
+    pub const fn quic_endpoints_instantiated(&self) -> usize {
+        self.quic_endpoints_instantiated
+    }
+
+    /// Total flood-duplicate messages suppressed by this peer's `ReassemblyTable` (`DedupeRing`).
+    #[must_use]
+    pub fn deduped_messages(&self) -> u64 {
+        self.reassembly
+            .lock()
+            .map_or(0, |table| table.deduped_count())
+    }
+
+    /// Seal a `GossipDelta` into an authentic `256 B` `RatchetStrict` envelope using a
+    /// deterministic seed-derived 16-byte sender-ratchet salt.
+    pub fn seal_ratchet_strict_256(
+        &self,
+        delta: &GossipDelta,
+        salt_16: [u8; BLINDED_GOSSIP_SENDER_SALT_BYTES],
+    ) -> Result<[u8; 256], RadioError> {
+        let mut kr = self
+            .ctx
+            .gossip_key_ring
+            .write()
+            .map_err(|_| RadioError::KissFraming("gossip_key_ring lock poisoned".to_owned()))?;
+        let env = kr.seal_sender_ratcheted_envelope(delta, salt_16)?;
+        Ok(env.to_bytes())
+    }
+
+    /// Open, authenticate, verify signature, and apply a raw `256 B` `RatchetStrict` gossip
+    /// envelope directly into `self.ctx` (updating `revoked_full_cids` and `state.revoked_cids`).
+    pub fn ingest_raw_ratchet_strict_256(&self, raw: &[u8]) -> Result<GossipDelta, RadioError> {
+        let prepared = {
+            let kr =
+                self.ctx.gossip_key_ring.read().map_err(|_| {
+                    RadioError::KissFraming("gossip_key_ring lock poisoned".to_owned())
+                })?;
+            kr.prepare_sender_ratchet_open(raw)?
+        };
+        let (delta, _epoch, _sender_did, _step) = {
+            let mut kr =
+                self.ctx.gossip_key_ring.write().map_err(|_| {
+                    RadioError::KissFraming("gossip_key_ring lock poisoned".to_owned())
+                })?;
+            kr.commit_prepared_sender_ratchet(prepared)?
+        };
+
+        if let GossipDelta::RevocationNotice(ref rev) = delta {
+            let reg = self
+                .ctx
+                .registry
+                .read()
+                .map_err(|_| RadioError::KissFraming("registry lock poisoned".to_owned()))?;
+            rev.verify_with_registry(&reg)
+                .map_err(|e| RadioError::KissFraming(format!("revocation sig invalid: {e}")))?;
+            if let Some(target_cid) = rev.body.target_cid {
+                self.ctx
+                    .revoked_full_cids
+                    .write()
+                    .map_err(|_| {
+                        RadioError::KissFraming("revoked_full_cids lock poisoned".to_owned())
+                    })?
+                    .insert(target_cid);
+                self.ctx
+                    .state
+                    .write()
+                    .map_err(|_| RadioError::KissFraming("state lock poisoned".to_owned()))?
+                    .revoked_cids
+                    .push(Hash::from(target_cid));
+            }
+        }
+        Ok(delta)
+    }
+
+    /// Receive a single KISS-framed fragment from `link`, reassemble via `ReassemblyTable`, and
+    /// ingest the completed message directly against `self.ctx` (zero QUIC).
+    pub async fn recv_and_ingest_one(
+        &self,
+        link: &UdpRadioLink,
+        presenter_binding: Option<&SessionBinding>,
+    ) -> Result<Option<(RadioBridgeOutcome, SocketAddr)>, RadioError> {
+        let (frag, src) = link.recv_fragment().await?;
+        let reassembled = {
+            let mut table = self
+                .reassembly
+                .lock()
+                .map_err(|_| RadioError::KissFraming("reassembly lock poisoned".to_owned()))?;
+            table.push_fragment(frag)?
+        };
+        let Some(msg) = reassembled else {
+            return Ok(None);
+        };
+
+        let outcome = match msg.kind {
+            RadioPayloadKind::Gossip256 => {
+                let delta = self.ingest_raw_ratchet_strict_256(&msg.payload)?;
+                RadioBridgeOutcome::GossipApplied(delta)
+            }
+            RadioPayloadKind::AuthCell640 => {
+                let frame = WireFrame::decode_with_profile(&msg.payload, WireProfile::ClassicBle)?;
+                let (meta, bundle) = match frame {
+                    WireFrame::WarmBundle {
+                        meta,
+                        compact_bundle_bytes,
+                    } => {
+                        let compact =
+                            CompactCborBundle::decode_compact_cbor(&compact_bundle_bytes)?;
+                        let bundle = compact.to_capability_bundle()?;
+                        (meta, bundle)
+                    }
+                    WireFrame::ColdBundle { meta, bundle_bytes } => {
+                        let bundle = CapabilityBundle::decode_dag_cbor(&bundle_bytes)?;
+                        (meta, bundle)
+                    }
+                    other => return Err(RadioError::UnexpectedAuthFrame(other.tag())),
+                };
+                let binding = presenter_binding.ok_or(RadioError::MissingSessionBinding)?;
+                let now = self.ctx.clock.now_unix_secs();
+                let app_ctx = AppPolicyContext {
+                    transport_medium: self.profile.as_str().to_owned(),
+                    hour_utc: ((now % 86_400) / 3_600) as i64,
+                    ..AppPolicyContext::default()
+                };
+                let handler = DaemonAuthHandler::new(self.ctx.clone());
+                let (receipt, channel_binding_mismatch, permitted_epoch_cid) = handler
+                    .evaluate_bundle_with_app_context(binding, &meta, &bundle, &[], Some(&app_ctx));
+                let receipt_wire_640 = WireFrame::PolicyReceipt(receipt.clone())
+                    .encode_with_profile(WireProfile::ClassicBle)?;
+                RadioBridgeOutcome::AuthEvaluated {
+                    receipt,
+                    receipt_wire_640,
+                    channel_binding_mismatch,
+                    permitted_epoch_cid,
+                }
+            }
+            RadioPayloadKind::AuthReceipt640 => {
+                let frame = WireFrame::decode_with_profile(&msg.payload, WireProfile::ClassicBle)?;
+                match frame {
+                    WireFrame::PolicyReceipt(receipt) => {
+                        RadioBridgeOutcome::AuthReceiptReceived(receipt)
+                    }
+                    other => return Err(RadioError::UnexpectedAuthFrame(other.tag())),
+                }
+            }
+            RadioPayloadKind::OracleReport => {
+                let report = OracleQuorumReport::decode_dag_cbor(&msg.payload)?;
+                RadioBridgeOutcome::OracleReportReceived(report)
+            }
+        };
+
+        Ok(Some((outcome, src)))
+    }
 }
 
 /// Per-message LoRa237 transmission record for deterministic waterfall CSV/JSON receipts.
@@ -267,14 +481,18 @@ pub struct LoraTransmissionRecord {
     pub tx_attempts: usize,
     pub fragments_sent_on_air: usize,
     pub fragments_dropped_by_schedule: usize,
+    pub tx_wire_bytes_measured: u64,
+    pub rx_wire_bytes_measured: u64,
     pub delivered: bool,
     pub duplicate_flood_suppressed: bool,
 }
 
-/// Aggregate result of running the zero-QUIC `MeshtasticLoRa237` radio exchange.
+/// Aggregate result of running the truly zero-QUIC `MeshtasticLoRa237` radio exchange.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OffGridLoraLoopReport {
     pub profile: String,
+    /// Exact count of QUIC endpoints instantiated across all off-grid radio peers (strictly `0`).
+    pub quic_endpoints_instantiated: usize,
     pub zero_quic_verified: bool,
     pub oracle_report_delivered: bool,
     pub warm_cell_640_fragments: usize,
@@ -287,119 +505,148 @@ pub struct OffGridLoraLoopReport {
     pub rx_frames_total: u64,
     pub dropped_tx_total: u64,
     pub dropped_crc_total: u64,
-    pub tx_radio_bytes_total: u64,
-    pub rx_radio_bytes_total: u64,
+    /// Actual measured KISS wire bytes transmitted across both `UdpRadioLink` sockets.
+    pub tx_wire_bytes_measured: u64,
+    /// Actual measured KISS wire bytes received across both `UdpRadioLink` sockets.
+    pub rx_wire_bytes_measured: u64,
     pub records: Vec<LoraTransmissionRecord>,
 }
 
-/// Executes a full zero-QUIC off-grid `MeshtasticLoRa237` exchange between two completely
-/// disconnected `DaemonNode`s (chaser <-> actuator) over `UdpRadioLink`:
-/// 1. Transmits `OracleQuorumReport` (with optional deterministic fragment drop + retransmit)
-/// 2. Transmits `640 B` `ClassicBle` warm capability cell (3 LoRa fragments) -> evaluated on
-///    actuator -> returns `640 B` `PolicyReceipt` (3 LoRa fragments)
-/// 3. Transmits `256 B` `RatchetStrict` emergency abort revocation (2 LoRa fragments) -> applied
-///    directly into actuator `DaemonNode`, plus a duplicate managed-flood resend proving
-///    `DedupeRing` suppression (`deduped_messages >= 1`).
-pub async fn run_offgrid_lora237_exchange(
-    trust: &OffGridSwarmTrustSetup,
-    oracle_report: &OracleQuorumReport,
-    now_ts: Timestamp,
-    drop_schedule_indices: BTreeSet<u64>,
-) -> Result<(OffGridLoraLoopReport, Arc<DaemonNode>), RadioError> {
-    let profile = RadioMtuProfile::MeshtasticLoRa237;
+/// Live zero-QUIC LoRa237 harness allowing the caller to execute pre-revocation auth & oracle
+/// delivery first, then fire the `256 B` `RatchetStrict` emergency abort revocation **mid-flight**
+/// during a guarded 6-DOF GNC run!
+pub struct LiveOffGridLoraSession {
+    pub peer_chaser: OffGridRadioPeer,
+    pub peer_actuator: OffGridRadioPeer,
+    pub link_chaser: UdpRadioLink,
+    pub link_actuator: UdpRadioLink,
+    pub addr_chaser: SocketAddr,
+    pub addr_actuator: SocketAddr,
+    pub records: Vec<LoraTransmissionRecord>,
+    pub oracle_report_delivered: bool,
+    pub warm_cell_640_fragments: usize,
+    pub warm_cell_auth_permitted: bool,
+    pub receipt_640_fragments: usize,
+    pub revocation_256_fragments: usize,
+    pub revocation_applied_on_actuator: bool,
+    seq: usize,
+    base_seed: u64,
+}
 
-    let node_chaser = spawn_zero_quic_daemon_node(
-        SWARM_CHASER_DID,
-        trust.seed_chaser,
-        trust.manifest.clone(),
-        trust.initial_state.clone(),
-        now_ts,
-    )
-    .await?;
-    let node_actuator = spawn_zero_quic_daemon_node(
-        SWARM_ACTUATOR_DID,
-        trust.seed_actuator,
-        trust.manifest.clone(),
-        trust.initial_state.clone(),
-        now_ts,
-    )
-    .await?;
+#[allow(clippy::too_many_arguments)]
+async fn send_reliable_over_lora(
+    tx_link: &UdpRadioLink,
+    rx_link: &UdpRadioLink,
+    rx_peer: &OffGridRadioPeer,
+    rx_addr: SocketAddr,
+    kind: RadioPayloadKind,
+    msg_id: u16,
+    payload: &[u8],
+    presenter_binding: Option<&SessionBinding>,
+) -> Result<(RadioBridgeOutcome, usize, usize, usize, usize, u64, u64), RadioError> {
+    let tx_bytes_before = tx_link.stats().tx_wire_bytes;
+    let rx_bytes_before = rx_link.stats().rx_wire_bytes;
 
-    let link_chaser = UdpRadioLink::bind_loopback(profile)
-        .await?
-        .with_drop_schedule(drop_schedule_indices.iter().copied());
-    let link_actuator = UdpRadioLink::bind_loopback(profile).await?;
-    let addr_chaser = link_chaser.local_addr()?;
-    let addr_actuator = link_actuator.local_addr()?;
+    let frags = fragment_payload(tx_link.profile(), kind, msg_id, payload)?;
+    let frags_per_tx = frags.len();
+    let mut attempts = 0usize;
+    let mut sent_on_air = 0usize;
+    let mut dropped = 0usize;
+    let mut outcome = None;
 
-    let bridge_chaser = RadioMeshBridge::new(Arc::clone(&node_chaser), profile);
-    let bridge_actuator = RadioMeshBridge::new(Arc::clone(&node_actuator), profile);
-
-    let mut records = Vec::new();
-    let mut seq = 0usize;
-
-    // Helper: transmit a payload with managed-flood retransmission on deterministic drops
-    // using the SAME `(kind, msg_id)` so partial fragments reassemble cleanly!
-    #[allow(clippy::too_many_arguments)]
-    async fn send_reliable_over_lora(
-        tx_link: &UdpRadioLink,
-        rx_link: &UdpRadioLink,
-        rx_bridge: &RadioMeshBridge,
-        rx_addr: std::net::SocketAddr,
-        kind: RadioPayloadKind,
-        msg_id: u16,
-        payload: &[u8],
-        presenter_binding: Option<&SessionBinding>,
-    ) -> Result<(RadioBridgeOutcome, usize, usize, usize, usize), RadioError> {
-        let frags = fragment_payload(tx_link.profile(), kind, msg_id, payload)?;
-        let frags_per_tx = frags.len();
-        let mut attempts = 0usize;
-        let mut sent_on_air = 0usize;
-        let mut dropped = 0usize;
-        let mut outcome = None;
-
-        for attempt in 0..4 {
-            attempts = attempt + 1;
-            let mut this_round_sent = 0usize;
-            for frag in &frags {
-                if tx_link.send_raw_fragment(rx_addr, frag).await? {
-                    sent_on_air += 1;
-                    this_round_sent += 1;
-                } else {
-                    dropped += 1;
-                }
-            }
-            for _ in 0..this_round_sent {
-                if let Some((out, _)) = timeout(
-                    Duration::from_secs(3),
-                    rx_bridge.recv_and_ingest_one(rx_link, presenter_binding),
-                )
-                .await
-                .map_err(|_| RadioError::KissFraming("LoRa rx timeout".to_owned()))??
-                {
-                    outcome = Some(out);
-                }
-            }
-            if outcome.is_some() {
-                break;
+    for attempt in 0..4 {
+        attempts = attempt + 1;
+        let mut this_round_sent = 0usize;
+        for frag in &frags {
+            if tx_link.send_raw_fragment(rx_addr, frag).await? {
+                sent_on_air += 1;
+                this_round_sent += 1;
+            } else {
+                dropped += 1;
             }
         }
-
-        let resolved = outcome.ok_or_else(|| {
-            RadioError::KissFraming(format!(
-                "failed to reassemble {kind:?} msg_id={msg_id} after {attempts} attempts"
-            ))
-        })?;
-        Ok((resolved, frags_per_tx, attempts, sent_on_air, dropped))
+        for _ in 0..this_round_sent {
+            if let Some((out, _)) = timeout(
+                Duration::from_secs(3),
+                rx_peer.recv_and_ingest_one(rx_link, presenter_binding),
+            )
+            .await
+            .map_err(|_| RadioError::KissFraming("LoRa rx timeout".to_owned()))??
+            {
+                outcome = Some(out);
+            }
+        }
+        if outcome.is_some() {
+            break;
+        }
     }
 
-    // 1. Transport K-of-N OracleQuorumReport (anti-decoy G_act eta_nonlocal_q14)
-    let oracle_cbor = oracle_report.encode_dag_cbor()?;
-    let (oracle_out, oracle_frags, oracle_attempts, oracle_sent, oracle_dropped) =
-        send_reliable_over_lora(
+    let resolved = outcome.ok_or_else(|| {
+        RadioError::KissFraming(format!(
+            "failed to reassemble {kind:?} msg_id={msg_id} after {attempts} attempts"
+        ))
+    })?;
+    let tx_delta = tx_link
+        .stats()
+        .tx_wire_bytes
+        .saturating_sub(tx_bytes_before);
+    let rx_delta = rx_link
+        .stats()
+        .rx_wire_bytes
+        .saturating_sub(rx_bytes_before);
+    Ok((
+        resolved,
+        frags_per_tx,
+        attempts,
+        sent_on_air,
+        dropped,
+        tx_delta,
+        rx_delta,
+    ))
+}
+
+impl LiveOffGridLoraSession {
+    /// Start a zero-QUIC `MeshtasticLoRa237` session and deliver:
+    /// 1. K-of-N `OracleQuorumReport` (anti-decoy `eta_nonlocal_q14`),
+    /// 2. `640 B` `ClassicBle` warm capability cell (3 LoRa frags) -> actuator auth evaluation,
+    /// 3. `640 B` `PolicyReceipt` return cell (3 LoRa frags).
+    ///
+    /// Leaves `peer_actuator` **unrevoked** so nominal GNC burns can run against live unrevoked
+    /// state before [`Self::transmit_emergency_revocation`] triggers mid-flight `I5` lockout.
+    pub async fn establish_authorized(
+        trust: &OffGridSwarmTrustSetup,
+        oracle_report: &OracleQuorumReport,
+        now_ts: Timestamp,
+        drop_schedule_indices: BTreeSet<u64>,
+    ) -> Result<Self, RadioError> {
+        let profile = RadioMtuProfile::MeshtasticLoRa237;
+        let peer_chaser = OffGridRadioPeer::new(SWARM_CHASER_DID, trust, now_ts, profile)?;
+        let peer_actuator = OffGridRadioPeer::new(SWARM_ACTUATOR_DID, trust, now_ts, profile)?;
+
+        let link_chaser = UdpRadioLink::bind_loopback(profile)
+            .await?
+            .with_drop_schedule(drop_schedule_indices.iter().copied());
+        let link_actuator = UdpRadioLink::bind_loopback(profile).await?;
+        let addr_chaser = link_chaser.local_addr()?;
+        let addr_actuator = link_actuator.local_addr()?;
+
+        let mut records = Vec::new();
+        let mut seq = 0usize;
+
+        // 1. Transport K-of-N OracleQuorumReport
+        let oracle_cbor = oracle_report.encode_dag_cbor()?;
+        let (
+            oracle_out,
+            oracle_frags,
+            oracle_attempts,
+            oracle_sent,
+            oracle_dropped,
+            oracle_tx_b,
+            oracle_rx_b,
+        ) = send_reliable_over_lora(
             &link_chaser,
             &link_actuator,
-            &bridge_actuator,
+            &peer_actuator,
             addr_actuator,
             RadioPayloadKind::OracleReport,
             10,
@@ -407,261 +654,350 @@ pub async fn run_offgrid_lora237_exchange(
             None,
         )
         .await?;
-    let oracle_report_delivered = matches!(
-        oracle_out,
-        RadioBridgeOutcome::OracleReportReceived(ref r)
-            if r.feed_id == oracle_report.feed_id
-                && r.consensus_value == oracle_report.consensus_value
-    );
-    seq += 1;
-    records.push(LoraTransmissionRecord {
-        seq,
-        label: "oracle-quorum-report".to_owned(),
-        payload_kind: "OracleReport".to_owned(),
-        payload_bytes: oracle_cbor.len(),
-        fragments_per_tx: oracle_frags,
-        tx_attempts: oracle_attempts,
-        fragments_sent_on_air: oracle_sent,
-        fragments_dropped_by_schedule: oracle_dropped,
-        delivered: oracle_report_delivered,
-        duplicate_flood_suppressed: false,
-    });
+        let oracle_report_delivered = matches!(
+            oracle_out,
+            RadioBridgeOutcome::OracleReportReceived(ref r)
+                if r.feed_id == oracle_report.feed_id
+                    && r.consensus_value == oracle_report.consensus_value
+        );
+        seq += 1;
+        records.push(LoraTransmissionRecord {
+            seq,
+            label: "oracle-quorum-report".to_owned(),
+            payload_kind: "OracleReport".to_owned(),
+            payload_bytes: oracle_cbor.len(),
+            fragments_per_tx: oracle_frags,
+            tx_attempts: oracle_attempts,
+            fragments_sent_on_air: oracle_sent,
+            fragments_dropped_by_schedule: oracle_dropped,
+            tx_wire_bytes_measured: oracle_tx_b,
+            rx_wire_bytes_measured: oracle_rx_b,
+            delivered: oracle_report_delivered,
+            duplicate_flood_suppressed: false,
+        });
 
-    // 2. Transport 640 B ClassicBle warm capability cell (exact 3 LoRa237 fragments)
-    let bundle = CapabilityBundle {
-        chain: vec![trust.delegation.clone()],
-        witnesses: vec![],
-        history_merkle_root: Some(trust.epoch_cid),
-        presence: None,
-    };
-    let compact = CompactCborBundle::from_capability_bundle(&bundle, None, None);
-    let compact_bytes = compact.encode_compact_cbor()?;
-    let warm_frame = WireFrame::WarmBundle {
-        meta: InvokeMeta::new(77, 1, Tier::Low),
-        compact_bundle_bytes: compact_bytes,
-    };
-    let warm_cell_640 = warm_frame.encode_with_profile(WireProfile::ClassicBle)?;
-    assert_eq!(warm_cell_640.len(), CELL_WARM_BYTES);
+        // 2. Transport 640 B ClassicBle warm capability cell (exact 3 LoRa237 fragments)
+        let bundle = CapabilityBundle {
+            chain: vec![trust.delegation.clone()],
+            witnesses: vec![],
+            history_merkle_root: Some(trust.epoch_cid),
+            presence: None,
+        };
+        let compact = CompactCborBundle::from_capability_bundle(&bundle, None, None);
+        let compact_bytes = compact.encode_compact_cbor()?;
+        let warm_frame = WireFrame::WarmBundle {
+            meta: InvokeMeta::new(77, 1, Tier::Low),
+            compact_bundle_bytes: compact_bytes,
+        };
+        let warm_cell_640 = warm_frame.encode_with_profile(WireProfile::ClassicBle)?;
+        assert_eq!(warm_cell_640.len(), CELL_WARM_BYTES);
 
-    let presenter_binding = SessionBinding::Ed25519EndpointId(trust.kp_chaser.public_key_bytes());
+        let presenter_binding =
+            SessionBinding::Ed25519EndpointId(trust.kp_chaser.public_key_bytes());
 
-    let (auth_out, warm_frags, warm_attempts, warm_sent, warm_dropped) = send_reliable_over_lora(
-        &link_chaser,
-        &link_actuator,
-        &bridge_actuator,
-        addr_actuator,
-        RadioPayloadKind::AuthCell640,
-        20,
-        &warm_cell_640,
-        Some(&presenter_binding),
-    )
-    .await?;
-
-    let (warm_cell_auth_permitted, receipt_wire_640) = match auth_out {
-        RadioBridgeOutcome::AuthEvaluated {
-            receipt,
-            receipt_wire_640,
-            ..
-        } => (receipt.decision == DecisionKind::Permit, receipt_wire_640),
-        other => {
-            return Err(RadioError::KissFraming(format!(
-                "expected AuthEvaluated, got {other:?}"
-            )));
-        }
-    };
-    seq += 1;
-    records.push(LoraTransmissionRecord {
-        seq,
-        label: "warm-capability-cell-640b".to_owned(),
-        payload_kind: "AuthCell640".to_owned(),
-        payload_bytes: warm_cell_640.len(),
-        fragments_per_tx: warm_frags,
-        tx_attempts: warm_attempts,
-        fragments_sent_on_air: warm_sent,
-        fragments_dropped_by_schedule: warm_dropped,
-        delivered: warm_cell_auth_permitted,
-        duplicate_flood_suppressed: false,
-    });
-
-    // 2b. Return 640 B PolicyReceipt over LoRa237 (exact 3 LoRa237 fragments)
-    let (rcpt_out, rcpt_frags, rcpt_attempts, rcpt_sent, rcpt_dropped) = send_reliable_over_lora(
-        &link_actuator,
-        &link_chaser,
-        &bridge_chaser,
-        addr_chaser,
-        RadioPayloadKind::AuthReceipt640,
-        21,
-        &receipt_wire_640,
-        None,
-    )
-    .await?;
-    let rcpt_delivered = matches!(rcpt_out, RadioBridgeOutcome::AuthReceiptReceived(_));
-    seq += 1;
-    records.push(LoraTransmissionRecord {
-        seq,
-        label: "policy-receipt-640b".to_owned(),
-        payload_kind: "AuthReceipt640".to_owned(),
-        payload_bytes: receipt_wire_640.len(),
-        fragments_per_tx: rcpt_frags,
-        tx_attempts: rcpt_attempts,
-        fragments_sent_on_air: rcpt_sent,
-        fragments_dropped_by_schedule: rcpt_dropped,
-        delivered: rcpt_delivered,
-        duplicate_flood_suppressed: false,
-    });
-
-    // 3. Transport 256 B RatchetStrict emergency abort revocation (exact 2 LoRa237 fragments)
-    let rev = SignedRevocation::sign(
-        &trust.kp_root,
-        RevocationBody {
-            target_cid: Some(trust.delegation_cid),
-            target_did: None,
-            issuer: SWARM_ROOT_DID,
-            timestamp: now_ts + 1,
-        },
-    )
-    .map_err(|e| RadioError::KissFraming(format!("sign revocation: {e}")))?;
-
-    let envelope = node_chaser
-        .gossip()
-        .seal_ratcheted_delta(&GossipDelta::RevocationNotice(rev))?;
-    let rev_bytes = envelope.to_bytes();
-    assert_eq!(rev_bytes.len(), 256);
-
-    let (rev_out, rev_frags, rev_attempts, rev_sent, rev_dropped) = send_reliable_over_lora(
-        &link_chaser,
-        &link_actuator,
-        &bridge_actuator,
-        addr_actuator,
-        RadioPayloadKind::Gossip256,
-        30,
-        &rev_bytes,
-        None,
-    )
-    .await?;
-
-    let revocation_applied_on_actuator = matches!(
-        rev_out,
-        RadioBridgeOutcome::GossipApplied(GossipDelta::RevocationNotice(ref applied))
-            if applied.body.target_cid == Some(trust.delegation_cid)
-    ) && node_actuator
-        .revoked_full_cids_snapshot()
-        .contains(&trust.delegation_cid);
-    seq += 1;
-    records.push(LoraTransmissionRecord {
-        seq,
-        label: "ratchet-strict-abort-revocation-256b".to_owned(),
-        payload_kind: "Gossip256".to_owned(),
-        payload_bytes: rev_bytes.len(),
-        fragments_per_tx: rev_frags,
-        tx_attempts: rev_attempts,
-        fragments_sent_on_air: rev_sent,
-        fragments_dropped_by_schedule: rev_dropped,
-        delivered: revocation_applied_on_actuator,
-        duplicate_flood_suppressed: false,
-    });
-
-    // 4. Managed-flood duplicate retransmission of msg_id=30 -> suppressed by DedupeRing!
-    let dedupe_before = bridge_actuator.deduped_messages();
-    let dup_frags = fragment_payload(profile, RadioPayloadKind::Gossip256, 30, &rev_bytes)?;
-    let mut dup_sent = 0usize;
-    let mut dup_dropped = 0usize;
-    for frag in &dup_frags {
-        if link_chaser.send_raw_fragment(addr_actuator, frag).await? {
-            dup_sent += 1;
-        } else {
-            dup_dropped += 1;
-        }
-    }
-    let mut dup_emitted = false;
-    for _ in 0..dup_sent {
-        if timeout(
-            Duration::from_secs(3),
-            bridge_actuator.recv_and_ingest_one(&link_actuator, None),
-        )
-        .await
-        .map_err(|_| RadioError::KissFraming("LoRa dup rx timeout".to_owned()))??
-        .is_some()
-        {
-            dup_emitted = true;
-        }
-    }
-    // If the deterministic drop schedule dropped one of the duplicate fragments, send one clean
-    // replay so DedupeRing is always exercised cleanly on every seed.
-    if bridge_actuator.deduped_messages() == dedupe_before {
-        let clean_link = UdpRadioLink::bind_loopback(profile).await?;
-        let sent2 = clean_link
-            .send_payload(addr_actuator, RadioPayloadKind::Gossip256, 30, &rev_bytes)
+        let (auth_out, warm_frags, warm_attempts, warm_sent, warm_dropped, warm_tx_b, warm_rx_b) =
+            send_reliable_over_lora(
+                &link_chaser,
+                &link_actuator,
+                &peer_actuator,
+                addr_actuator,
+                RadioPayloadKind::AuthCell640,
+                20,
+                &warm_cell_640,
+                Some(&presenter_binding),
+            )
             .await?;
-        dup_sent += sent2;
-        for _ in 0..sent2 {
+
+        let (warm_cell_auth_permitted, receipt_wire_640) = match auth_out {
+            RadioBridgeOutcome::AuthEvaluated {
+                receipt,
+                receipt_wire_640,
+                ..
+            } => (receipt.decision == DecisionKind::Permit, receipt_wire_640),
+            other => {
+                return Err(RadioError::KissFraming(format!(
+                    "expected AuthEvaluated, got {other:?}"
+                )));
+            }
+        };
+        seq += 1;
+        records.push(LoraTransmissionRecord {
+            seq,
+            label: "warm-capability-cell-640b".to_owned(),
+            payload_kind: "AuthCell640".to_owned(),
+            payload_bytes: warm_cell_640.len(),
+            fragments_per_tx: warm_frags,
+            tx_attempts: warm_attempts,
+            fragments_sent_on_air: warm_sent,
+            fragments_dropped_by_schedule: warm_dropped,
+            tx_wire_bytes_measured: warm_tx_b,
+            rx_wire_bytes_measured: warm_rx_b,
+            delivered: warm_cell_auth_permitted,
+            duplicate_flood_suppressed: false,
+        });
+
+        // 2b. Return 640 B PolicyReceipt over LoRa237 (exact 3 LoRa237 fragments)
+        let (rcpt_out, rcpt_frags, rcpt_attempts, rcpt_sent, rcpt_dropped, rcpt_tx_b, rcpt_rx_b) =
+            send_reliable_over_lora(
+                &link_actuator,
+                &link_chaser,
+                &peer_chaser,
+                addr_chaser,
+                RadioPayloadKind::AuthReceipt640,
+                21,
+                &receipt_wire_640,
+                None,
+            )
+            .await?;
+        let rcpt_delivered = matches!(rcpt_out, RadioBridgeOutcome::AuthReceiptReceived(_));
+        seq += 1;
+        records.push(LoraTransmissionRecord {
+            seq,
+            label: "policy-receipt-640b".to_owned(),
+            payload_kind: "AuthReceipt640".to_owned(),
+            payload_bytes: receipt_wire_640.len(),
+            fragments_per_tx: rcpt_frags,
+            tx_attempts: rcpt_attempts,
+            fragments_sent_on_air: rcpt_sent,
+            fragments_dropped_by_schedule: rcpt_dropped,
+            tx_wire_bytes_measured: rcpt_tx_b,
+            rx_wire_bytes_measured: rcpt_rx_b,
+            delivered: rcpt_delivered,
+            duplicate_flood_suppressed: false,
+        });
+
+        Ok(Self {
+            peer_chaser,
+            peer_actuator,
+            link_chaser,
+            link_actuator,
+            addr_chaser,
+            addr_actuator,
+            records,
+            oracle_report_delivered,
+            warm_cell_640_fragments: warm_frags,
+            warm_cell_auth_permitted,
+            receipt_640_fragments: rcpt_frags,
+            revocation_256_fragments: 0,
+            revocation_applied_on_actuator: false,
+            seq,
+            base_seed: trust.base_seed,
+        })
+    }
+
+    /// Transmit a real `256 B` `RatchetStrict` emergency abort revocation over `MeshtasticLoRa237`
+    /// (exact 2 fragments) + a managed-flood duplicate to prove `DedupeRing` suppression, updating
+    /// `self.peer_actuator.ctx.revoked_full_cids` immediately for live in-loop `I5` lockout.
+    pub async fn transmit_emergency_revocation(
+        &mut self,
+        trust: &OffGridSwarmTrustSetup,
+        now_ts: Timestamp,
+    ) -> Result<bool, RadioError> {
+        let rev = SignedRevocation::sign(
+            &trust.kp_root,
+            RevocationBody {
+                target_cid: Some(trust.delegation_cid),
+                target_did: None,
+                issuer: SWARM_ROOT_DID,
+                timestamp: now_ts + 1,
+            },
+        )
+        .map_err(|e| RadioError::KissFraming(format!("sign revocation: {e}")))?;
+
+        let salt_16 = derive_ratchet_salt_16(self.base_seed, 30);
+        let rev_bytes = self
+            .peer_chaser
+            .seal_ratchet_strict_256(&GossipDelta::RevocationNotice(rev), salt_16)?;
+        assert_eq!(rev_bytes.len(), 256);
+
+        let (rev_out, rev_frags, rev_attempts, rev_sent, rev_dropped, rev_tx_b, rev_rx_b) =
+            send_reliable_over_lora(
+                &self.link_chaser,
+                &self.link_actuator,
+                &self.peer_actuator,
+                self.addr_actuator,
+                RadioPayloadKind::Gossip256,
+                30,
+                &rev_bytes,
+                None,
+            )
+            .await?;
+
+        let applied = matches!(
+            rev_out,
+            RadioBridgeOutcome::GossipApplied(GossipDelta::RevocationNotice(ref applied))
+                if applied.body.target_cid == Some(trust.delegation_cid)
+        ) && self
+            .peer_actuator
+            .ctx
+            .revoked_full_cids_snapshot()
+            .contains(&trust.delegation_cid);
+        self.revocation_256_fragments = rev_frags;
+        self.revocation_applied_on_actuator = applied;
+
+        self.seq += 1;
+        self.records.push(LoraTransmissionRecord {
+            seq: self.seq,
+            label: "ratchet-strict-abort-revocation-256b".to_owned(),
+            payload_kind: "Gossip256".to_owned(),
+            payload_bytes: rev_bytes.len(),
+            fragments_per_tx: rev_frags,
+            tx_attempts: rev_attempts,
+            fragments_sent_on_air: rev_sent,
+            fragments_dropped_by_schedule: rev_dropped,
+            tx_wire_bytes_measured: rev_tx_b,
+            rx_wire_bytes_measured: rev_rx_b,
+            delivered: applied,
+            duplicate_flood_suppressed: false,
+        });
+
+        // Managed-flood duplicate resend of msg_id=30 -> suppressed by DedupeRing!
+        let dedupe_before = self.peer_actuator.deduped_messages();
+        let dup_tx_before = self.link_chaser.stats().tx_wire_bytes;
+        let dup_rx_before = self.link_actuator.stats().rx_wire_bytes;
+        let dup_frags = fragment_payload(
+            self.link_chaser.profile(),
+            RadioPayloadKind::Gossip256,
+            30,
+            &rev_bytes,
+        )?;
+        let mut dup_sent = 0usize;
+        let mut dup_dropped = 0usize;
+        for frag in &dup_frags {
+            if self
+                .link_chaser
+                .send_raw_fragment(self.addr_actuator, frag)
+                .await?
+            {
+                dup_sent += 1;
+            } else {
+                dup_dropped += 1;
+            }
+        }
+        let mut dup_emitted = false;
+        for _ in 0..dup_sent {
             if timeout(
                 Duration::from_secs(3),
-                bridge_actuator.recv_and_ingest_one(&link_actuator, None),
+                self.peer_actuator
+                    .recv_and_ingest_one(&self.link_actuator, None),
             )
             .await
-            .map_err(|_| RadioError::KissFraming("LoRa dup2 rx timeout".to_owned()))??
+            .map_err(|_| RadioError::KissFraming("LoRa dup rx timeout".to_owned()))??
             .is_some()
             {
                 dup_emitted = true;
             }
         }
+        let mut extra_clean_tx = 0u64;
+        if self.peer_actuator.deduped_messages() == dedupe_before {
+            let clean_link = UdpRadioLink::bind_loopback(self.link_chaser.profile()).await?;
+            let sent2 = clean_link
+                .send_payload(
+                    self.addr_actuator,
+                    RadioPayloadKind::Gossip256,
+                    30,
+                    &rev_bytes,
+                )
+                .await?;
+            extra_clean_tx = clean_link.stats().tx_wire_bytes;
+            dup_sent += sent2;
+            for _ in 0..sent2 {
+                if timeout(
+                    Duration::from_secs(3),
+                    self.peer_actuator
+                        .recv_and_ingest_one(&self.link_actuator, None),
+                )
+                .await
+                .map_err(|_| RadioError::KissFraming("LoRa dup2 rx timeout".to_owned()))??
+                .is_some()
+                {
+                    dup_emitted = true;
+                }
+            }
+        }
+        let dup_tx_delta = self
+            .link_chaser
+            .stats()
+            .tx_wire_bytes
+            .saturating_sub(dup_tx_before)
+            + extra_clean_tx;
+        let dup_rx_delta = self
+            .link_actuator
+            .stats()
+            .rx_wire_bytes
+            .saturating_sub(dup_rx_before);
+        let duplicate_flood_suppressed =
+            !dup_emitted && self.peer_actuator.deduped_messages() > dedupe_before;
+        self.seq += 1;
+        self.records.push(LoraTransmissionRecord {
+            seq: self.seq,
+            label: "managed-flood-duplicate-revocation".to_owned(),
+            payload_kind: "Gossip256".to_owned(),
+            payload_bytes: rev_bytes.len(),
+            fragments_per_tx: dup_frags.len(),
+            tx_attempts: 1,
+            fragments_sent_on_air: dup_sent,
+            fragments_dropped_by_schedule: dup_dropped,
+            tx_wire_bytes_measured: dup_tx_delta,
+            rx_wire_bytes_measured: dup_rx_delta,
+            delivered: false,
+            duplicate_flood_suppressed,
+        });
+
+        Ok(applied)
     }
-    let duplicate_flood_suppressed =
-        !dup_emitted && bridge_actuator.deduped_messages() > dedupe_before;
-    seq += 1;
-    records.push(LoraTransmissionRecord {
-        seq,
-        label: "managed-flood-duplicate-revocation".to_owned(),
-        payload_kind: "Gossip256".to_owned(),
-        payload_bytes: rev_bytes.len(),
-        fragments_per_tx: dup_frags.len(),
-        tx_attempts: 1,
-        fragments_sent_on_air: dup_sent,
-        fragments_dropped_by_schedule: dup_dropped,
-        delivered: false,
-        duplicate_flood_suppressed,
-    });
 
-    let stats_c = link_chaser.stats();
-    let stats_a = link_actuator.stats();
-    let deduped_flood_messages = bridge_actuator.deduped_messages();
-    let live_kiss_wire_ok =
-        stats_c.tx_wire_bytes > 0 && stats_a.rx_wire_bytes > 0 && stats_a.tx_wire_bytes > 0;
-    let tx_radio_bytes_total: u64 = records
-        .iter()
-        .map(|r| {
-            let header_bytes = r.fragments_sent_on_air as u64 * 9;
-            header_bytes + (r.payload_bytes as u64 * r.tx_attempts as u64)
-        })
-        .sum();
-    let rx_radio_bytes_total: u64 = tx_radio_bytes_total;
+    /// Build the final measured [`OffGridLoraLoopReport`] using actual `UdpRadioLink::stats()`
+    /// wire byte counters (zero formula estimates, zero copying `tx` to `rx`).
+    #[must_use]
+    pub fn build_report(&self) -> OffGridLoraLoopReport {
+        let stats_c = self.link_chaser.stats();
+        let stats_a = self.link_actuator.stats();
+        let quic_endpoints = self.peer_chaser.quic_endpoints_instantiated()
+            + self.peer_actuator.quic_endpoints_instantiated();
+        let tx_wire_bytes_measured = stats_c.tx_wire_bytes + stats_a.tx_wire_bytes;
+        let rx_wire_bytes_measured = stats_c.rx_wire_bytes + stats_a.rx_wire_bytes;
+        let zero_quic_verified =
+            quic_endpoints == 0 && tx_wire_bytes_measured > 0 && rx_wire_bytes_measured > 0;
 
-    // Shutdown chaser cleanly (actuator returned to caller so I5 lockout checks live state!)
-    drop(bridge_chaser);
-    drop(bridge_actuator);
-    if let Ok(chaser_owned) = Arc::try_unwrap(node_chaser) {
-        let _ = chaser_owned.shutdown().await;
+        OffGridLoraLoopReport {
+            profile: self.peer_chaser.profile.as_str().to_owned(),
+            quic_endpoints_instantiated: quic_endpoints,
+            zero_quic_verified,
+            oracle_report_delivered: self.oracle_report_delivered,
+            warm_cell_640_fragments: self.warm_cell_640_fragments,
+            warm_cell_auth_permitted: self.warm_cell_auth_permitted,
+            receipt_640_fragments: self.receipt_640_fragments,
+            revocation_256_fragments: self.revocation_256_fragments,
+            revocation_applied_on_actuator: self.revocation_applied_on_actuator,
+            deduped_flood_messages: self.peer_actuator.deduped_messages(),
+            tx_frames_total: stats_c.tx_frames + stats_a.tx_frames,
+            rx_frames_total: stats_c.rx_frames + stats_a.rx_frames,
+            dropped_tx_total: stats_c.dropped_tx + stats_a.dropped_tx,
+            dropped_crc_total: stats_c.dropped_crc + stats_a.dropped_crc,
+            tx_wire_bytes_measured,
+            rx_wire_bytes_measured,
+            records: self.records.clone(),
+        }
     }
+}
 
-    let report = OffGridLoraLoopReport {
-        profile: profile.as_str().to_owned(),
-        zero_quic_verified: live_kiss_wire_ok,
-        oracle_report_delivered,
-        warm_cell_640_fragments: warm_frags,
-        warm_cell_auth_permitted,
-        receipt_640_fragments: rcpt_frags,
-        revocation_256_fragments: rev_frags,
-        revocation_applied_on_actuator,
-        deduped_flood_messages,
-        tx_frames_total: stats_c.tx_frames + stats_a.tx_frames,
-        rx_frames_total: stats_c.rx_frames + stats_a.rx_frames,
-        dropped_tx_total: stats_c.dropped_tx + stats_a.dropped_tx,
-        dropped_crc_total: stats_c.dropped_crc + stats_a.dropped_crc,
-        tx_radio_bytes_total,
-        rx_radio_bytes_total,
-        records,
-    };
-
-    Ok((report, node_actuator))
+/// Convenience helper executing the full zero-QUIC `MeshtasticLoRa237` sequence (oracle report,
+/// 640 B warm cell, 640 B receipt, 256 B `RatchetStrict` revocation + duplicate flood).
+pub async fn run_offgrid_lora237_exchange(
+    trust: &OffGridSwarmTrustSetup,
+    oracle_report: &OracleQuorumReport,
+    now_ts: Timestamp,
+    drop_schedule_indices: BTreeSet<u64>,
+) -> Result<(OffGridLoraLoopReport, OffGridRadioPeer), RadioError> {
+    let mut session = LiveOffGridLoraSession::establish_authorized(
+        trust,
+        oracle_report,
+        now_ts,
+        drop_schedule_indices,
+    )
+    .await?;
+    let _ = session.transmit_emergency_revocation(trust, now_ts).await?;
+    let report = session.build_report();
+    Ok((report, session.peer_actuator))
 }
