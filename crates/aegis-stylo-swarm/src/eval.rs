@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use iroh::EndpointId;
 use mesh_guard::{CausalReceiptJournal, GuardError, JournalVerificationReport};
 use mesh_oracle::OracleQuorumPolicy;
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,8 @@ use crate::gnc_guard::{
     run_guarded_6dof_gnc_docking,
 };
 use crate::lora_radio::{
-    OffGridLoraLoopReport, SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID, build_offgrid_trust_setup,
-    run_offgrid_lora237_exchange,
+    LiveOffGridLoraSession, OffGridLoraLoopReport, SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID,
+    build_offgrid_trust_setup,
 };
 use crate::oracle_provider::{
     ObserverTrackingSummary, SwarmScenarioKind, hex_encode, run_multi_gimbal_quorum,
@@ -29,6 +29,7 @@ use crate::oracle_provider::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeedEvalRecord {
     pub seed: u64,
+    pub scenario03_min_pairwise_px: f32,
     pub scenario03_swaps: usize,
     pub scenario04_swaps: usize,
     pub scenario04_eta_nonlocal_q14: i64,
@@ -45,6 +46,9 @@ pub struct SeedEvalRecord {
 pub struct MultiSeedEvalReport {
     pub base_seed: u64,
     pub num_seeds: usize,
+    pub scenario03_max_min_pairwise_px: f32,
+    pub scenario03_total_swaps: usize,
+    pub scenario04_total_swaps: usize,
     pub total_track_id_swaps: usize,
     pub min_eta_nonlocal_q14: i64,
     pub max_decoy_eta_nonlocal_q14: i64,
@@ -53,12 +57,17 @@ pub struct MultiSeedEvalReport {
     pub all_intercepts_succeeded: bool,
     pub min_moreau_delta_v_n: f32,
     pub total_moreau_clamps: u64,
+    pub total_pre_burn_revocation_checks: u64,
+    pub total_post_revoke_impulse_mns: u64,
     pub all_i5_lockouts_verified: bool,
     pub all_decoy_burns_denied: bool,
+    pub quic_endpoints_instantiated_total: usize,
     pub total_lora_tx_frames: u64,
     pub total_lora_rx_frames: u64,
     pub total_lora_dropped_tx: u64,
     pub total_lora_deduped_messages: u64,
+    pub total_lora_tx_wire_bytes_measured: u64,
+    pub total_lora_rx_wire_bytes_measured: u64,
     pub lora_delivery_success_rate: f64,
     pub dmr1_entry_count: u64,
     pub dmr1_tip_seq: u64,
@@ -114,11 +123,11 @@ pub async fn run_multiseed_evaluation(
         let trust = build_offgrid_trust_setup(seed, now_ts)
             .map_err(|e| GuardError::Protocol(format!("trust setup: {e}")))?;
 
-        // Scenario 03 (4-way crossing) multi-gimbal tracking audit
+        // Scenario 03: genuine 4-way crossing through (64, 64) over 32 frames
         let s03 = run_multi_gimbal_quorum(
             SwarmScenarioKind::Scenario03FourWayCrossing,
             seed,
-            18,
+            32,
             idx as u64 * 2 + 1,
             now_ts,
             &trust.observer_keypairs,
@@ -127,11 +136,11 @@ pub async fn run_multiseed_evaluation(
             &quorum_policy,
         )?;
 
-        // Scenario 04 (12-target decoy swarm + 18 px solar glints) multi-gimbal anti-decoy quorum
+        // Scenario 04: 12-target decoy swarm + 18 px solar glints
         let s04 = run_multi_gimbal_quorum(
             SwarmScenarioKind::Scenario04DecoySwarm12,
             seed,
-            18,
+            20,
             idx as u64 * 2 + 2,
             now_ts,
             &trust.observer_keypairs,
@@ -145,13 +154,16 @@ pub async fn run_multiseed_evaluation(
         drops.insert((idx % 3) as u64);
         drops.insert(5 + (idx % 2) as u64);
 
-        let (lora_report, actuator_node) =
-            run_offgrid_lora237_exchange(&trust, &s04.eta_report, now_ts, drops)
+        // Establish truly zero-QUIC LoRa237 session (unrevoked actuator for Phase A docking,
+        // then transmits real 256 B RatchetStrict revocation mid-flight in Phase B!).
+        let mut lora_session =
+            LiveOffGridLoraSession::establish_authorized(&trust, &s04.eta_report, now_ts, drops)
                 .await
-                .map_err(|e| GuardError::Protocol(format!("lora237 exchange: {e}")))?;
+                .map_err(|e| GuardError::Protocol(format!("lora237 establish: {e}")))?;
 
-        // Deterministic peer EndpointId derived from actuator node identity
-        let peer_id = actuator_node.endpoint().id();
+        // Deterministic peer EndpointId derived directly from actuator public key bytes (ZERO QUIC socket!)
+        let peer_id = EndpointId::from_bytes(&trust.kp_actuator.public_key_bytes())
+            .map_err(|e| GuardError::Protocol(format!("peer EndpointId from actuator pk: {e}")))?;
 
         // Accumulate Morse UWB ROC across all seeds
         let seed_roc = evaluate_morse_uwb_roc(seed, peer_id);
@@ -166,7 +178,7 @@ pub async fn run_multiseed_evaluation(
             }
         }
 
-        // Guarded 6-DOF terminal RPO GNC loop + I5 revocation lockout
+        // Guarded 6-DOF terminal RPO GNC loop (Phase A authorized docking + Phase B mid-flight I5 abort)
         let gnc_summary = run_guarded_6dof_gnc_docking(
             seed,
             now_ts,
@@ -175,13 +187,13 @@ pub async fn run_multiseed_evaluation(
             &policy,
             &s04.eta_report,
             trust.delegation_cid,
-            &actuator_node,
+            &trust,
+            &mut lora_session,
             &journal,
-        )?;
+        )
+        .await?;
 
-        if let Ok(owned) = Arc::try_unwrap(actuator_node) {
-            let _ = owned.shutdown().await;
-        }
+        let lora_report = lora_session.build_report();
 
         let s04_eta_q14 = s04.eta_report.scaled_int_value().unwrap_or(0);
         let s04_decoy_max_eta = s04
@@ -201,6 +213,7 @@ pub async fn run_multiseed_evaluation(
 
         seed_records.push(SeedEvalRecord {
             seed,
+            scenario03_min_pairwise_px: s03.min_pairwise_target_dist_px,
             scenario03_swaps: s03.total_track_id_swaps,
             scenario04_swaps: s04.total_track_id_swaps,
             scenario04_eta_nonlocal_q14: s04_eta_q14,
@@ -213,7 +226,6 @@ pub async fn run_multiseed_evaluation(
         });
     }
 
-    // Recompute aggregate TPR/FPR for ROC points
     for pt in &mut roc_accum {
         pt.tpr = if pt.tp_spikes_rejected + pt.fn_spikes_missed > 0 {
             pt.tp_spikes_rejected as f64 / (pt.tp_spikes_rejected + pt.fn_spikes_missed) as f64
@@ -230,11 +242,13 @@ pub async fn run_multiseed_evaluation(
     drop(journal);
     let dmr1_verification = CausalReceiptJournal::verify_file(&dmr1_path)?;
 
-    // Aggregate metrics deterministically
-    let total_track_id_swaps: usize = seed_records
+    let scenario03_max_min_pairwise_px = seed_records
         .iter()
-        .map(|s| s.scenario03_swaps + s.scenario04_swaps)
-        .sum();
+        .map(|s| s.scenario03_min_pairwise_px)
+        .fold(0.0f32, f32::max);
+    let scenario03_total_swaps: usize = seed_records.iter().map(|s| s.scenario03_swaps).sum();
+    let scenario04_total_swaps: usize = seed_records.iter().map(|s| s.scenario04_swaps).sum();
+    let total_track_id_swaps = scenario03_total_swaps + scenario04_total_swaps;
     let min_eta_nonlocal_q14 = seed_records
         .iter()
         .map(|s| s.scenario04_eta_nonlocal_q14)
@@ -267,16 +281,36 @@ pub async fn run_multiseed_evaluation(
         .iter()
         .map(|s| s.gnc.moreau_clamps_applied)
         .sum();
+    let total_pre_burn_revocation_checks: u64 = seed_records
+        .iter()
+        .map(|s| s.gnc.pre_burn_revocation_checks)
+        .sum();
+    let total_post_revoke_impulse_mns: u64 = seed_records
+        .iter()
+        .map(|s| s.gnc.midflight_abort.post_revoke_impulse_mns)
+        .sum();
     let all_i5_lockouts_verified = seed_records.iter().all(|s| s.gnc.i5_lockout_verified);
     let all_decoy_burns_denied = seed_records
         .iter()
         .all(|s| s.gnc.decoy_burn_denied_verified);
+    let quic_endpoints_instantiated_total: usize = seed_records
+        .iter()
+        .map(|s| s.lora.quic_endpoints_instantiated)
+        .sum();
     let total_lora_tx_frames: u64 = seed_records.iter().map(|s| s.lora.tx_frames_total).sum();
     let total_lora_rx_frames: u64 = seed_records.iter().map(|s| s.lora.rx_frames_total).sum();
     let total_lora_dropped_tx: u64 = seed_records.iter().map(|s| s.lora.dropped_tx_total).sum();
     let total_lora_deduped_messages: u64 = seed_records
         .iter()
         .map(|s| s.lora.deduped_flood_messages)
+        .sum();
+    let total_lora_tx_wire_bytes_measured: u64 = seed_records
+        .iter()
+        .map(|s| s.lora.tx_wire_bytes_measured)
+        .sum();
+    let total_lora_rx_wire_bytes_measured: u64 = seed_records
+        .iter()
+        .map(|s| s.lora.rx_wire_bytes_measured)
         .sum();
     let total_deliverable_msgs = seed_records.len() * 4;
     let delivered_msgs: usize = seed_records
@@ -297,6 +331,9 @@ pub async fn run_multiseed_evaluation(
     let report = MultiSeedEvalReport {
         base_seed,
         num_seeds,
+        scenario03_max_min_pairwise_px,
+        scenario03_total_swaps,
+        scenario04_total_swaps,
         total_track_id_swaps,
         min_eta_nonlocal_q14,
         max_decoy_eta_nonlocal_q14,
@@ -305,12 +342,17 @@ pub async fn run_multiseed_evaluation(
         all_intercepts_succeeded,
         min_moreau_delta_v_n,
         total_moreau_clamps,
+        total_pre_burn_revocation_checks,
+        total_post_revoke_impulse_mns,
         all_i5_lockouts_verified,
         all_decoy_burns_denied,
+        quic_endpoints_instantiated_total,
         total_lora_tx_frames,
         total_lora_rx_frames,
         total_lora_dropped_tx,
         total_lora_deduped_messages,
+        total_lora_tx_wire_bytes_measured,
+        total_lora_rx_wire_bytes_measured,
         lora_delivery_success_rate,
         dmr1_entry_count: dmr1_verification.entry_count,
         dmr1_tip_seq: dmr1_verification.tip_seq,
@@ -320,7 +362,6 @@ pub async fn run_multiseed_evaluation(
         seeds: seed_records,
     };
 
-    // Emit deterministic JSON, CSV, and SVG receipts
     write_summary_json(out_dir, &report)?;
     write_morse_roc_csv(out_dir, &report.morse_uwb_roc_aggregate)?;
     write_gnc_trajectory_csv(out_dir, &report.seeds)?;
@@ -387,6 +428,7 @@ fn write_gnc_trajectory_csv(out_dir: &Path, seeds: &[SeedEvalRecord]) -> Result<
         "uwb_filtered_cm",
         "uwb_glint_rejected",
         "policy_permitted",
+        "revoked_locked_out",
     ])
     .map_err(|e| GuardError::Protocol(format!("csv header: {e}")))?;
     for s in seeds {
@@ -404,6 +446,7 @@ fn write_gnc_trajectory_csv(out_dir: &Path, seeds: &[SeedEvalRecord]) -> Result<
                 pt.uwb_filtered_cm.to_string(),
                 pt.uwb_glint_rejected.to_string(),
                 pt.policy_permitted.to_string(),
+                pt.revoked_locked_out.to_string(),
             ])
             .map_err(|e| GuardError::Protocol(format!("csv row: {e}")))?;
         }
@@ -425,6 +468,8 @@ fn write_lora_waterfall_csv(out_dir: &Path, seeds: &[SeedEvalRecord]) -> Result<
         "tx_attempts",
         "fragments_sent_on_air",
         "fragments_dropped_by_schedule",
+        "tx_wire_bytes_measured",
+        "rx_wire_bytes_measured",
         "delivered",
         "duplicate_flood_suppressed",
     ])
@@ -441,6 +486,8 @@ fn write_lora_waterfall_csv(out_dir: &Path, seeds: &[SeedEvalRecord]) -> Result<
                 r.tx_attempts.to_string(),
                 r.fragments_sent_on_air.to_string(),
                 r.fragments_dropped_by_schedule.to_string(),
+                r.tx_wire_bytes_measured.to_string(),
+                r.rx_wire_bytes_measured.to_string(),
                 r.delivered.to_string(),
                 r.duplicate_flood_suppressed.to_string(),
             ])

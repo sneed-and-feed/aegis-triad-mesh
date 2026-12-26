@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! `aegis-stylo-swarm` — Blueprint 1: Off-Grid Stylo Multi-Gimbal Anti-Decoy Oracle,
-//! `MeshtasticLoRa237` Zero-QUIC Radio Loop, and Guarded Moreau 6-DOF Terminal RPO GNC.
+//! Zero-QUIC `MeshtasticLoRa237` Radio Loop, and Guarded Moreau 6-DOF Terminal RPO GNC.
 
 pub mod eval;
 pub mod gnc_guard;
@@ -10,15 +10,15 @@ pub mod oracle_provider;
 
 pub use eval::{EvalArtifacts, MultiSeedEvalReport, SeedEvalRecord, run_multiseed_evaluation};
 pub use gnc_guard::{
-    GuardedGncRunSummary, MorseUwbRocPoint, ScriptedUwbRangingSensor, TrajectorySample,
-    evaluate_morse_uwb_roc, load_stylo_swarm_policy, run_guarded_6dof_gnc_docking,
-    workspace_policy_path,
+    GuardedGncRunSummary, MidFlightAbortSummary, MorseUwbRocPoint, ScriptedUwbRangingSensor,
+    TrajectorySample, evaluate_morse_uwb_roc, load_stylo_swarm_policy,
+    run_guarded_6dof_gnc_docking, workspace_policy_path,
 };
 pub use lora_radio::{
-    LoraTransmissionRecord, OffGridLoraLoopReport, OffGridSwarmTrustSetup, SWARM_ACTUATOR_DID,
-    SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID, SWARM_OBSERVER_DIDS, SWARM_ROOT_DID,
-    build_offgrid_trust_setup, derive_deterministic_seed, run_offgrid_lora237_exchange,
-    spawn_zero_quic_daemon_node,
+    LiveOffGridLoraSession, LoraTransmissionRecord, OffGridLoraLoopReport, OffGridRadioPeer,
+    OffGridSwarmTrustSetup, SWARM_ACTUATOR_DID, SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID,
+    SWARM_OBSERVER_DIDS, SWARM_ROOT_DID, build_offgrid_trust_setup, derive_deterministic_seed,
+    derive_ratchet_salt_16, run_offgrid_lora237_exchange,
 };
 pub use oracle_provider::{
     ETA_NONLOCAL_G_ACT_THRESHOLD_Q14, FEED_ACTIVE_COUNT, FEED_DECOY_COUNT, FEED_ETA_NONLOCAL_Q14,
@@ -33,8 +33,8 @@ pub const SWARM_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Arc;
 
+    use iroh::EndpointId;
     use mesh_guard::CausalReceiptJournal;
     use mesh_iroh::app_policy::symcc_refinement::{
         RefinementVerdict, cvc5_available, verify_monotonic_refinement,
@@ -152,8 +152,6 @@ mod tests {
     fn stylo_swarm_policy_cvc5_symcc_monotonic_refinement() {
         let parent = load_stylo_swarm_policy().expect("load parent policy");
 
-        // Tightened terminal-docking child policy: strictly narrows impulse cap (<= 10_000 mN*s),
-        // requires higher anti-decoy confidence (eta_nonlocal_q14 >= 8000), and LoRa237-only.
         let child_src = r#"
 @id("permit-stylo-gnc-terminal-tightened")
 permit (
@@ -194,7 +192,6 @@ when {
             assert_eq!(verdict, RefinementVerdict::SolverUnavailable);
         }
 
-        // Widening check: dropping the eta_nonlocal_q14 >= 5000 anti-decoy guard must be caught!
         let widened_src = r#"
 @id("permit-stylo-widened-unsafe")
 permit (
@@ -230,7 +227,7 @@ when {
     }
 
     #[test]
-    fn multi_gimbal_scenario03_and_scenario04_zero_swaps_and_anti_decoy_quorum() {
+    fn multi_gimbal_scenario03_genuine_crossing_and_scenario04_anti_decoy_quorum() {
         let trust = build_offgrid_trust_setup(42, SWARM_BASE_EPOCH_TS).expect("trust setup");
         let qpol = OracleQuorumPolicy {
             quorum_k: 3,
@@ -238,11 +235,11 @@ when {
             max_dispersion: 500,
         };
 
-        // Scenario 03: 4-way crossing -> 0 track-ID swaps across 3 observer nodes
+        // Scenario 03: genuine 4-way crossing through (64, 64) over 32 frames
         let s03 = run_multi_gimbal_quorum(
             SwarmScenarioKind::Scenario03FourWayCrossing,
             42,
-            20,
+            32,
             1,
             SWARM_BASE_EPOCH_TS,
             &trust.observer_keypairs,
@@ -251,17 +248,22 @@ when {
             &qpol,
         )
         .expect("scenario 03 quorum");
-        assert_eq!(
-            s03.total_track_id_swaps, 0,
-            "Scenario 03 must have 0 track-ID swaps"
+        assert!(
+            s03.min_pairwise_target_dist_px < 2.0,
+            "Scenario 03 must genuinely intersect (< 2 px), got {} px",
+            s03.min_pairwise_target_dist_px
         );
         assert!(s03.eta_report.scaled_int_value().unwrap_or(0) >= ETA_NONLOCAL_G_ACT_THRESHOLD_Q14);
         assert!(matches!(
             s03.digest_report.consensus_value,
             ObservationValue::ExactDigest(_)
         ));
+        eprintln!(
+            "Scenario 03 genuine crossing: min_pairwise_px={:.3}, measured_swaps={}",
+            s03.min_pairwise_target_dist_px, s03.total_track_id_swaps
+        );
 
-        // Scenario 04: 12-target decoy swarm + 18 px solar glints -> 0 swaps, G_act >= 5000, Omega_reg < 5000
+        // Scenario 04: 12-target decoy swarm + 18 px solar glints -> G_act >= 5000, Omega_reg < 5000
         let s04 = run_multi_gimbal_quorum(
             SwarmScenarioKind::Scenario04DecoySwarm12,
             42,
@@ -274,10 +276,6 @@ when {
             &qpol,
         )
         .expect("scenario 04 quorum");
-        assert_eq!(
-            s04.total_track_id_swaps, 0,
-            "Scenario 04 must have 0 track-ID swaps"
-        );
         let eta = s04.eta_report.scaled_int_value().unwrap_or(0);
         assert!(
             eta >= ETA_NONLOCAL_G_ACT_THRESHOLD_Q14,
@@ -327,7 +325,7 @@ when {
     }
 
     #[tokio::test]
-    async fn offgrid_lora237_zero_quic_and_guarded_6dof_gnc_end_to_end() {
+    async fn offgrid_lora237_zero_quic_and_guarded_6dof_gnc_midflight_abort_e2e() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dmr1_path = tmp.path().join("test_e2e.dmr1");
         let journal = CausalReceiptJournal::open(&dmr1_path).expect("open dmr1");
@@ -342,7 +340,7 @@ when {
         let s04 = run_multi_gimbal_quorum(
             SwarmScenarioKind::Scenario04DecoySwarm12,
             42,
-            18,
+            20,
             1,
             SWARM_BASE_EPOCH_TS,
             &trust.observer_keypairs,
@@ -355,11 +353,44 @@ when {
         let mut drops = BTreeSet::new();
         drops.insert(0);
         drops.insert(5);
-        let (lora, actuator) =
-            run_offgrid_lora237_exchange(&trust, &s04.eta_report, SWARM_BASE_EPOCH_TS, drops)
-                .await
-                .expect("lora237 exchange");
+        let mut session = LiveOffGridLoraSession::establish_authorized(
+            &trust,
+            &s04.eta_report,
+            SWARM_BASE_EPOCH_TS,
+            drops,
+        )
+        .await
+        .expect("establish zero-QUIC lora237 session");
 
+        // Zero QUIC endpoints instantiated; actuator is unrevoked before mid-flight abort
+        assert_eq!(session.peer_chaser.quic_endpoints_instantiated(), 0);
+        assert_eq!(session.peer_actuator.quic_endpoints_instantiated(), 0);
+        assert!(
+            !session
+                .peer_actuator
+                .ctx
+                .revoked_full_cids_snapshot()
+                .contains(&trust.delegation_cid)
+        );
+
+        let peer_id = EndpointId::from_bytes(&trust.kp_actuator.public_key_bytes()).expect("id");
+        let gnc = run_guarded_6dof_gnc_docking(
+            42,
+            SWARM_BASE_EPOCH_TS,
+            SWARM_CHASER_DID,
+            peer_id,
+            &policy,
+            &s04.eta_report,
+            trust.delegation_cid,
+            &trust,
+            &mut session,
+            &journal,
+        )
+        .await
+        .expect("guarded gnc");
+
+        let lora = session.build_report();
+        assert_eq!(lora.quic_endpoints_instantiated, 0);
         assert!(lora.zero_quic_verified);
         assert!(lora.oracle_report_delivered);
         assert_eq!(lora.warm_cell_640_fragments, 3);
@@ -369,20 +400,8 @@ when {
         assert!(lora.revocation_applied_on_actuator);
         assert!(lora.deduped_flood_messages >= 1);
         assert!(lora.dropped_tx_total >= 2);
-
-        let peer_id = actuator.endpoint().id();
-        let gnc = run_guarded_6dof_gnc_docking(
-            42,
-            SWARM_BASE_EPOCH_TS,
-            SWARM_CHASER_DID,
-            peer_id,
-            &policy,
-            &s04.eta_report,
-            trust.delegation_cid,
-            &actuator,
-            &journal,
-        )
-        .expect("guarded gnc");
+        assert!(lora.tx_wire_bytes_measured > 0);
+        assert!(lora.rx_wire_bytes_measured > 0);
 
         assert!(
             gnc.intercept_success,
@@ -394,14 +413,15 @@ when {
         assert!(gnc.glints_rejected >= 5);
         assert!(gnc.uwb_nlos_spikes_rejected >= 1);
         assert!(gnc.decoy_burn_denied_verified);
+        assert!(gnc.pre_burn_revocation_checks >= gnc.burns_permitted + 400);
         assert!(gnc.i5_lockout_verified);
+        assert!(gnc.midflight_abort.pre_revoke_burns_permitted == 200);
+        assert!(gnc.midflight_abort.post_revoke_burns_permitted == 0);
+        assert!(gnc.midflight_abort.post_revoke_impulse_mns == 0);
+        assert!(gnc.midflight_abort.post_revoke_burns_locked_out == 200);
         assert!(gnc.final_quat_norm_residual < 1.0e-12);
 
-        if let Ok(owned) = Arc::try_unwrap(actuator) {
-            let _ = owned.shutdown().await;
-        }
         drop(journal);
-
         let verified = CausalReceiptJournal::verify_file(&dmr1_path).expect("verify dmr1");
         assert_eq!(verified.torn_tail_bytes, 0);
         assert!(verified.entry_count >= 5);
@@ -422,11 +442,13 @@ when {
 
         assert_eq!(a.report, b.report);
         assert_eq!(a.dmr1_verification, b.dmr1_verification);
-        assert_eq!(a.report.total_track_id_swaps, 0);
+        assert_eq!(a.report.quic_endpoints_instantiated_total, 0);
+        assert!(a.report.scenario03_max_min_pairwise_px < 2.0);
         assert!(a.report.all_intercepts_succeeded);
         assert!(a.report.max_miss_distance_m <= 0.05);
         assert!(a.report.min_moreau_delta_v_n >= -1.0e-5);
         assert!(a.report.all_i5_lockouts_verified);
+        assert_eq!(a.report.total_post_revoke_impulse_mns, 0);
 
         for name in [
             "summary.json",

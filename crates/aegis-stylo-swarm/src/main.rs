@@ -14,7 +14,7 @@ use clap::Parser;
 #[command(
     name = "aegis-stylo-swarm",
     version,
-    about = "Blueprint 1: Off-Grid Stylo Swarm + MeshtasticLoRa237 + Moreau 6-DOF GNC evaluator"
+    about = "Blueprint 1: Off-Grid Stylo Swarm + Zero-QUIC MeshtasticLoRa237 + Moreau 6-DOF GNC evaluator"
 )]
 struct Cli {
     /// Deterministic base PRNG seed.
@@ -35,19 +35,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let r = &artifacts.report;
 
     println!(
-        "aegis-stylo-swarm v{} | seeds={}..{} | swaps={} | min_eta_q14={} | max_decoy_eta_q14={} | max_miss_m={:.5} | min_moreau_dvn={:.6} | lora_tx={} rx={} dropped={} deduped={} | i5_lockout_all={} | dmr1_entries={} tip_seq={} tip_hash={}",
+        "aegis-stylo-swarm v{} | seeds={}..{} | s03_min_px={:.3} s03_swaps={} s04_swaps={} | min_eta_q14={} max_decoy_eta_q14={} | max_miss_m={:.5} min_moreau_dvn={:.6} | quic_eps={} lora_tx_B={} rx_B={} dropped={} deduped={} | i5_checks={} post_rev_mns={} i5_all={} | dmr1_entries={} tip_seq={} tip_hash={}",
         aegis_stylo_swarm::SWARM_VERSION,
         cli.seed,
         cli.seed + cli.seeds.saturating_sub(1) as u64,
-        r.total_track_id_swaps,
+        r.scenario03_max_min_pairwise_px,
+        r.scenario03_total_swaps,
+        r.scenario04_total_swaps,
         r.min_eta_nonlocal_q14,
         r.max_decoy_eta_nonlocal_q14,
         r.max_miss_distance_m,
         r.min_moreau_delta_v_n,
-        r.total_lora_tx_frames,
-        r.total_lora_rx_frames,
+        r.quic_endpoints_instantiated_total,
+        r.total_lora_tx_wire_bytes_measured,
+        r.total_lora_rx_wire_bytes_measured,
         r.total_lora_dropped_tx,
         r.total_lora_deduped_messages,
+        r.total_pre_burn_revocation_checks,
+        r.total_post_revoke_impulse_mns,
         r.all_i5_lockouts_verified,
         r.dmr1_entry_count,
         r.dmr1_tip_seq,
