@@ -1,0 +1,28 @@
+# Local pre-merge Cargo patch overrides for developing against sibling checkouts
+# of `daemon-mesh-verify`, `triad-core`, `stylo`, and `lob-triad` before their
+# `feat/aegis-v0.2-blueprints` branches are merged to `main`.
+#
+# Usage:
+#   cp .cargo/config.local.toml.example .cargo/config.toml
+#
+# Paths in `.cargo/config.toml` resolve relative to the directory containing `.cargo/`
+# (the repository root), so single-parent `../` works both in `aegis-triad-mesh/`
+# and in sibling worktrees `../wt-*`.
+
+[patch."https://github.com/sneed-and-feed/daemon-mesh-verify.git"]
+sim-core = { path = "../daemon-mesh-verify/crates/sim-core" }
+sim-policy = { path = "../daemon-mesh-verify/crates/sim-policy" }
+mesh-codec = { path = "../daemon-mesh-verify/crates/mesh-codec" }
+mesh-iroh = { path = "../daemon-mesh-verify/crates/mesh-iroh" }
+mesh-oracle = { path = "../daemon-mesh-verify/crates/mesh-oracle" }
+mesh-guard = { path = "../daemon-mesh-verify/crates/mesh-guard" }
+mesh-radio = { path = "../daemon-mesh-verify/crates/mesh-radio" }
+
+[patch."https://github.com/sneed-and-feed/triad-core.git"]
+triad_core_rs = { path = "../triad-core/rust/triad_core_rs" }
+
+[patch."https://github.com/sneed-and-feed/stylo.git"]
+darksnail_tracker_rs = { path = "../stylo/rust/darksnail_tracker_rs" }
+
+[patch."https://github.com/sneed-and-feed/lob-triad.git"]
+lob_triad_rs = { path = "../lob-triad/rust/lob_triad_rs" }

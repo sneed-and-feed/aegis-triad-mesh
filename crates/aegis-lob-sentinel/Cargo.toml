@@ -1,0 +1,36 @@
+[package]
+name = "aegis-lob-sentinel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Blueprint 2: Spoofing-purified K-of-N LOB OracleQuorumReport, cvc5 monotonic narrowing, and 256B RatchetStrict flash-crash lease preemption"
+
+[dependencies]
+aegis-triad-bridge.workspace = true
+mesh-guard.workspace = true
+mesh-iroh.workspace = true
+mesh-oracle.workspace = true
+mesh-radio.workspace = true
+mesh-codec.workspace = true
+sim-core.workspace = true
+sim-policy.workspace = true
+cedar-policy.workspace = true
+cedar-policy-symcc.workspace = true
+iroh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_bytes.workspace = true
+tokio.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+clap.workspace = true
+csv.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+bytes.workspace = true
+ciborium.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

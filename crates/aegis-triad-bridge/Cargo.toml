@@ -1,0 +1,14 @@
+[package]
+name = "aegis-triad-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe 64-byte aligned arena bridge wrapping triad_core_rs, darksnail_tracker_rs, lob_triad_rs, and 6-DOF HCW terminal RPO GNC"
+
+[dependencies]
+triad_core_rs.workspace = true
+darksnail_tracker_rs.workspace = true
+lob_triad_rs.workspace = true
+blake3.workspace = true
+serde.workspace = true
+thiserror.workspace = true

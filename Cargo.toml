@@ -1,0 +1,63 @@
+[workspace]
+members = [
+    "crates/aegis-triad-bridge",
+    "crates/aegis-mcp-suite",
+    "crates/aegis-lob-sentinel",
+    "crates/aegis-stylo-swarm",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "CC0-1.0"
+
+[workspace.dependencies]
+# Internal bridge crate (sole owner of 64B-aligned Triad arena allocation glue)
+aegis-triad-bridge = { path = "crates/aegis-triad-bridge" }
+
+# daemon-mesh-verify crates (GitHub default branch for solo builds; see .cargo/config.local.toml.example for local pre-merge patches)
+sim-core = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+sim-policy = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+mesh-codec = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+mesh-iroh = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", features = ["symcc"] }
+mesh-oracle = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+mesh-guard = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+mesh-radio = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
+
+# Triad bare-metal kernels (linked with std feature into host workspace)
+triad_core_rs = { git = "https://github.com/sneed-and-feed/triad-core.git", features = ["std"] }
+darksnail_tracker_rs = { git = "https://github.com/sneed-and-feed/stylo.git", features = ["std"] }
+lob_triad_rs = { git = "https://github.com/sneed-and-feed/lob-triad.git", features = ["std"] }
+
+# Shared third-party dependencies matching daemon-mesh-verify
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_bytes = "0.11"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "net",
+    "io-util",
+    "io-std",
+    "process",
+    "signal",
+] }
+blake3 = "1"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+cedar-policy = "4.15.0"
+cedar-policy-symcc = "0.9.1"
+iroh = "1.7.0"
+ciborium = "0.2"
+thiserror = "2"
+tracing = "0.1"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+rand = "0.8"
+rand_chacha = "0.3"
+httparse = "1"
+base64 = "0.22"
+bytes = "1"
+tempfile = "3"

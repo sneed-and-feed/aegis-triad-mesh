@@ -1,0 +1,6 @@
+/target/
+.cargo/config.toml
+Cargo.lock
+**/*.rs.bk
+*.swp
+.DS_Store
