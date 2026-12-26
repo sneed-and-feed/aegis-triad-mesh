@@ -1,0 +1,199 @@
+name: Aegis Triad Mesh CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace-verify:
+    name: Workspace Hygiene, Clippy & cvc5 Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Static determinism, safety & solo-build hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1. All three vertical crates must forbid unsafe code
+          for crate in aegis-mcp-suite aegis-lob-sentinel aegis-stylo-swarm; do
+            for f in "crates/${crate}/src/lib.rs" "crates/${crate}/src/main.rs" "crates/${crate}/build.rs"; do
+              if ! grep -Fq '#![forbid(unsafe_code)]' "$f"; then
+                echo "FAIL: missing #![forbid(unsafe_code)] in $f" >&2
+                exit 1
+              fi
+            done
+          done
+
+          # 2. Zero HashMap/HashSet across workspace crates (BTreeMap/BTreeSet determinism)
+          if grep -rnE '\b(HashMap|HashSet)\b' crates/; then
+            echo "FAIL: non-deterministic HashMap/HashSet found in crates/" >&2
+            exit 1
+          fi
+
+          # 3. Solo-buildable: zero parent-directory relative paths in Cargo.toml, crates/, policies/, or studio/
+          if grep -rn '\.\./' Cargo.toml crates/ policies/ studio/; then
+            echo "FAIL: hardcoded '../' parent path found" >&2
+            exit 1
+          fi
+          echo "PASS: workspace safety, determinism, and solo-build hygiene verified."
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Install cvc5 1.3.1 SMT solver
+        shell: bash
+        run: |
+          set -euo pipefail
+          CVC5_VER="1.3.1"
+          curl -sSfL "https://github.com/cvc5/cvc5/releases/download/cvc5-${CVC5_VER}/cvc5-Linux-x86_64-static.zip" -o /tmp/cvc5.zip
+          unzip -q /tmp/cvc5.zip -d /tmp/cvc5-extract
+          sudo install -m 0755 /tmp/cvc5-extract/cvc5-*/bin/cvc5 /usr/local/bin/cvc5
+          rm -rf /tmp/cvc5.zip /tmp/cvc5-extract
+          /usr/local/bin/cvc5 --version
+          echo "CVC5=/usr/local/bin/cvc5" >> "${GITHUB_ENV}"
+
+      - name: Run full workspace test suite (cvc5 SymCC required)
+        env:
+          SIM_POLICY_REQUIRE_CVC5: "1"
+        run: cargo test --workspace -- --nocapture
+
+  release-sla-and-replay:
+    name: Release <1 ms Preemption SLA & Deterministic Replay
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-sla-replay
+
+      - name: Install cvc5 1.3.1 SMT solver
+        shell: bash
+        run: |
+          set -euo pipefail
+          CVC5_VER="1.3.1"
+          curl -sSfL "https://github.com/cvc5/cvc5/releases/download/cvc5-${CVC5_VER}/cvc5-Linux-x86_64-static.zip" -o /tmp/cvc5.zip
+          unzip -q /tmp/cvc5.zip -d /tmp/cvc5-extract
+          sudo install -m 0755 /tmp/cvc5-extract/cvc5-*/bin/cvc5 /usr/local/bin/cvc5
+          rm -rf /tmp/cvc5.zip /tmp/cvc5-extract
+          echo "CVC5=/usr/local/bin/cvc5" >> "${GITHUB_ENV}"
+
+      - name: Verify <1 ms release I5 flash-crash preemption SLA (aegis-lob-sentinel)
+        env:
+          SIM_POLICY_REQUIRE_CVC5: "1"
+        run: cargo test --release -p aegis-lob-sentinel -- --nocapture
+
+      - name: Verify byte-identical 10-seed replay (aegis-stylo-swarm)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --release -p aegis-stylo-swarm -- --seed 42 --seeds 10 --out /tmp/ci_stylo_a
+          cargo run --release -p aegis-stylo-swarm -- --seed 42 --seeds 10 --out /tmp/ci_stylo_b
+          diff -qr /tmp/ci_stylo_a /tmp/ci_stylo_b
+          diff -qr /tmp/ci_stylo_a ./results
+          rm -rf /tmp/ci_stylo_a /tmp/ci_stylo_b
+          echo "PASS: 10-seed aegis-stylo-swarm replay is 100% byte-identical and matches committed results/."
+
+      - name: Verify byte-identical replay (aegis-lob-sentinel)
+        env:
+          SIM_POLICY_REQUIRE_CVC5: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --release -p aegis-lob-sentinel -- --seed 42 --out /tmp/ci_lob_a --require-cvc5
+          cargo run --release -p aegis-lob-sentinel -- --seed 42 --out /tmp/ci_lob_b --require-cvc5
+          diff -qr /tmp/ci_lob_a /tmp/ci_lob_b
+          rm -rf /tmp/ci_lob_a /tmp/ci_lob_b
+          echo "PASS: aegis-lob-sentinel replay is 100% byte-identical."
+
+  studio-wasm-and-chrome:
+    name: Studio WASM SIMD128, BLAKE3 & Headless Chrome Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable + wasm32-unknown-unknown target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache WASM kernel target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: studio/wasm_kernel
+
+      - name: Run studio/wasm_kernel BLAKE3 & causal unit tests
+        run: cargo test --manifest-path studio/wasm_kernel/Cargo.toml -- --nocapture
+
+      - name: Rebuild single-file WASM SIMD128 Studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash studio/build_studio_wasm.sh
+
+      - name: Static offline CSP & DOM hygiene check
+        shell: bash
+        run: |
+          set -euo pipefail
+          STUDIO="studio/aegis_swarm_studio.html"
+          grep -Fq "default-src 'none'" "$STUDIO"
+          grep -Fq "connect-src 'none'" "$STUDIO"
+          if grep -niE '(innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function)' "$STUDIO"; then
+            echo "FAIL: unsafe DOM/JS sink detected in $STUDIO" >&2
+            exit 1
+          fi
+          if grep -niE '<(script|link|img|iframe)[^>]+https?://' "$STUDIO"; then
+            echo "FAIL: external network asset reference detected in $STUDIO" >&2
+            exit 1
+          fi
+          echo "PASS: strict offline CSP, zero external assets, and zero unsafe DOM sinks."
+
+      - name: Run headless Chrome file:// WASM SIMD128 & 13/13 causal self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          echo "Using browser: ${CHROME_BIN}"
+          "${CHROME_BIN}" \
+            --headless=new \
+            --no-sandbox \
+            --disable-gpu \
+            --virtual-time-budget=5000 \
+            --dump-dom \
+            "file://${PWD}/studio/aegis_swarm_studio.html" > /tmp/ci_studio_dom.html
+          grep -Fq 'id="wasm-status-badge">WASM SIMD128 + BLAKE3: LIVE</span>' /tmp/ci_studio_dom.html
+          grep -Fq 'id="footer-selftest-summary">Self-test PASS (13/13 checks)</span>' /tmp/ci_studio_dom.html
+          rm -f /tmp/ci_studio_dom.html
+          echo "PASS: headless Chrome verified WASM SIMD128 + BLAKE3 live and 13/13 causal self-tests PASS over file://."

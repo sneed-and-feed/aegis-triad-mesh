@@ -1,5 +1,6 @@
 # aegis-triad-mesh
 
+[![CI](https://github.com/sneed-and-feed/aegis-triad-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/sneed-and-feed/aegis-triad-mesh/actions/workflows/ci.yml)
 [![License: CC0-1.0](https://img.shields.io/badge/License-CC0--1.0-lightgrey.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_%7C_%23!%5Bforbid(unsafe__code)%5D_Verticals-orange.svg)](Cargo.toml)
 [![Cedar 4.15 + cvc5](https://img.shields.io/badge/Cedar_4.15-cvc5_1.3.1_SymCC_Verified-00c853.svg)](policies/)
