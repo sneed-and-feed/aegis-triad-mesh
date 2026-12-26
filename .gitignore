@@ -1,6 +1,5 @@
 /target/
-.cargo/config.toml
-Cargo.lock
+studio/wasm_kernel/target/
 **/*.rs.bk
 *.swp
 .DS_Store

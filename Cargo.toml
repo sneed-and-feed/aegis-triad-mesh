@@ -16,7 +16,7 @@ license = "CC0-1.0"
 # Internal bridge crate (sole owner of 64B-aligned Triad arena allocation glue)
 aegis-triad-bridge = { path = "crates/aegis-triad-bridge" }
 
-# daemon-mesh-verify crates (GitHub default branch for solo builds; see .cargo/config.local.toml.example for local pre-merge patches)
+# daemon-mesh-verify protocol, oracle, radio, and guardrail crates
 sim-core = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
 sim-policy = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
 mesh-codec = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git" }
