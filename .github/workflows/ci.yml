@@ -16,8 +16,12 @@ env:
 
 jobs:
   workspace-verify:
-    name: Workspace Hygiene, Clippy & cvc5 Tests
-    runs-on: ubuntu-latest
+    name: Workspace Hygiene, Clippy & cvc5 Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout repository
@@ -32,6 +36,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Static determinism, safety & solo-build hygiene
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -59,12 +64,14 @@ jobs:
           echo "PASS: workspace safety, determinism, and solo-build hygiene verified."
 
       - name: Format check
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Install cvc5 1.3.1 SMT solver
+      - name: Install cvc5 1.3.1 SMT solver (Ubuntu)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -75,6 +82,22 @@ jobs:
           rm -rf /tmp/cvc5.zip /tmp/cvc5-extract
           /usr/local/bin/cvc5 --version
           echo "CVC5=/usr/local/bin/cvc5" >> "${GITHUB_ENV}"
+
+      - name: Install cvc5 1.3.1 SMT solver (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cvc5Ver = "1.3.1"
+          $cvc5Zip = Join-Path $env:RUNNER_TEMP "cvc5.zip"
+          $cvc5Dir = Join-Path $env:RUNNER_TEMP "cvc5-extract"
+          Invoke-WebRequest -Uri "https://github.com/cvc5/cvc5/releases/download/cvc5-$cvc5Ver/cvc5-Win64-x86_64-static.zip" -OutFile $cvc5Zip
+          Expand-Archive -Path $cvc5Zip -DestinationPath $cvc5Dir -Force
+          $cvc5Exe = (Get-ChildItem -Path $cvc5Dir -Recurse -Filter "cvc5.exe" | Select-Object -First 1).FullName
+          if (-not $cvc5Exe) {
+            throw "cvc5.exe not found after extracting $cvc5Zip"
+          }
+          & $cvc5Exe --version
+          Add-Content -Path $env:GITHUB_ENV -Value "CVC5=$cvc5Exe"
 
       - name: Run full workspace test suite (cvc5 SymCC required)
         env:
