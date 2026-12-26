@@ -16,9 +16,10 @@ use std::fs;
 use aegis_lob_sentinel::{
     DEFAULT_SYMBOL, LOB_EXECUTE_TOOL, LobTriadObservationProvider, PREEMPTION_SLA_US,
     RATCHET_REVOCATION_BYTES, SentinelConfig, build_phase1_nominal_events,
-    build_phase2_spoofing_events, build_phase3_flash_crash_events, feed_micro_price_e4,
-    feed_morse_regime, feed_ofi_purified_i64, load_exec_policy, load_tightened_policy,
-    run_five_node_sentinel_benchmark, sim_policy_require_cvc5, verify_sovereign_lob_refinement,
+    build_phase2_l3_glitch_events, build_phase2_spoofing_events, build_phase3_flash_crash_events,
+    feed_micro_price_e4, feed_morse_regime, feed_ofi_purified_i64, load_exec_policy,
+    load_tightened_policy, run_five_node_sentinel_benchmark, sim_policy_require_cvc5,
+    verify_sovereign_lob_refinement,
 };
 use aegis_triad_bridge::{LOB_ARENA_ALIGN, LOB_ARENA_BYTES, MorseRegime};
 use mesh_guard::CausalReceiptJournal;
@@ -94,25 +95,28 @@ fn provider_exposes_64b_aligned_feeds_purifies_spoofing_and_rejects_morse_glitch
         ObservationValue::ScaledInt(base_micro_e4)
     );
 
-    // Phase 2B: 1-tick Morse glitch spikes price to 10205.0 then reverts to 10025.0.
-    let pending = provider
-        .step_morse_observation(DEFAULT_SYMBOL, 10_205.0, 1_000)
-        .expect("morse pending");
-    assert_eq!(pending.regime, MorseRegime::PendingImpulse);
+    // Phase 2B: L3-driven 1-tick fat-finger quote glitch (`ADD` + immediate `CANCEL` via `LOBStateArena`).
+    let glitch = build_phase2_l3_glitch_events();
+    let pending_snap = provider
+        .ingest_batch(DEFAULT_SYMBOL, &glitch[..1])
+        .expect("ingest L3 glitch add");
+    assert_eq!(pending_snap.morse_regime, MorseRegime::PendingImpulse);
     assert_eq!(
         provider.observe(&f_morse, 3).expect("observe pending"),
         ObservationValue::ScaledInt(1)
     );
-    // Crucial: filtered micro-price-e4 MUST NOT jump to 102_050_000 during PendingImpulse!
+    // Crucial: filtered micro-price-e4 MUST hold baseline during PendingImpulse (not jump to 10049.96)!
     assert_eq!(
         provider.observe(&f_price, 3).expect("observe held price"),
         ObservationValue::ScaledInt(base_micro_e4)
     );
 
-    let rejected = provider
-        .step_morse_observation(DEFAULT_SYMBOL, 10_025.0, 1_000)
-        .expect("morse glint rejected");
-    assert_eq!(rejected.regime, MorseRegime::GlintRejected);
+    let rejected_snap = provider
+        .ingest_batch(DEFAULT_SYMBOL, &glitch[1..])
+        .expect("ingest L3 glitch cancel");
+    assert_eq!(rejected_snap.morse_regime, MorseRegime::GlintRejected);
+    assert_eq!(rejected_snap.ofi_raw_i64, -20_000);
+    assert_eq!(rejected_snap.ofi_purified_i64, 19_800);
     assert_eq!(
         provider
             .observe(&f_morse, 4)
@@ -275,7 +279,8 @@ async fn five_node_spoofing_resilience_and_sub_ms_flash_crash_preemption_with_dm
     }
 
     // 2. Phase 2: Spoofing (`OFI_raw = -20,000` vs positive `OFI_purified = +19,800`) +
-    //    1-tick Morse glitch + Byzantine outlier fail to fool 3-of-5 consensus or preempt leases.
+    //    L3-driven 1-tick Morse glitch + Byzantine outlier fail to fool 3-of-5 consensus or
+    //    trigger armed Phase 2 preemption watchers.
     assert_eq!(t.phase2_spoof_glitch.honest_ofi_raw_i64, -20_000);
     assert_eq!(t.phase2_spoof_glitch.honest_ofi_purified_i64, 19_800);
     assert!(
@@ -286,11 +291,13 @@ async fn five_node_spoofing_resilience_and_sub_ms_flash_crash_preemption_with_dm
     assert_eq!(t.phase2_spoof_glitch.quorum_morse_regime_pending, 1);
     assert_eq!(t.phase2_spoof_glitch.quorum_morse_regime_after_glitch, 3);
     assert!(t.phase2_spoof_glitch.byzantine_outlier_excluded);
+    assert!(t.phase2_spoof_glitch.l3_glitch_driven);
+    assert!(t.phase2_spoof_glitch.phase2_watchers_armed);
     assert_eq!(t.phase2_spoof_glitch.false_preemptions, 0);
     assert_eq!(t.phase2_spoof_glitch.guardrail_decision, "Permit");
 
-    // 3. Phase 3: True STEP_MANEUVER emits 256 B RatchetStrict over pooled QUIC + Reticulum500
-    //    and preempts in-flight mesh-guard leases (`I5`) in < 1 ms!
+    // 3. Phase 3: True STEP_MANEUVER emits 256 B RatchetStrict over pooled QUIC + Reticulum500,
+    //    cancelling orchestrator staged-execution watchers AND enforcing DaemonNode `I5` revocation!
     assert_eq!(t.phase3_flash_crash.quorum_morse_regime, 2);
     assert!(t.phase3_flash_crash.quorum_micro_price_e4 < 98_000_000);
     assert_eq!(
@@ -299,10 +306,12 @@ async fn five_node_spoofing_resilience_and_sub_ms_flash_crash_preemption_with_dm
     );
     assert!(t.phase3_flash_crash.quic_pool_reused);
     assert!(m.quic_pool_reuse_count >= 1);
-    assert!(t.phase3_flash_crash.quic_lease_preempted);
+    assert!(t.phase3_flash_crash.quic_orchestrator_watcher_cancelled);
+    assert!(t.phase3_flash_crash.quic_daemon_node_revoked);
     assert_eq!(t.phase3_flash_crash.reticulum500_fragments, 1);
     assert!(t.phase3_flash_crash.reticulum500_deduped_messages >= 1);
-    assert!(t.phase3_flash_crash.radio_lease_preempted);
+    assert!(t.phase3_flash_crash.radio_orchestrator_watcher_cancelled);
+    assert!(t.phase3_flash_crash.radio_daemon_node_revoked);
     assert_eq!(
         t.phase3_flash_crash.quic_post_revocation_deny_reason,
         "Some(RevokedCid)"
@@ -311,16 +320,27 @@ async fn five_node_spoofing_resilience_and_sub_ms_flash_crash_preemption_with_dm
         t.phase3_flash_crash.radio_post_revocation_deny_reason,
         "Some(RevokedCid)"
     );
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     println!(
-        "[benchmark] pooled QUIC preemption = {} us (pool_reuse={}), Reticulum500 KISS preemption = {} us (frags={}, dedup={}), combined = {} us (SLA < {} us)",
-        m.quic_preemption_latency_us,
+        "[benchmark:{profile}] sign+seal = {} us | pooled QUIC dispatch = {} us, full(seal+dispatch) = {} us (pool_reuse={}) | Reticulum500 KISS dispatch = {} us, full(seal+dispatch) = {} us (frags={}, dedup={}) | combined_full = {} us (release SLA < {} us)",
+        m.sign_and_seal_latency_us,
+        m.quic_dispatch_to_wakeup_us,
+        m.quic_full_seal_and_dispatch_us,
         m.quic_pool_reuse_count,
-        m.radio_preemption_latency_us,
+        m.radio_dispatch_to_wakeup_us,
+        m.radio_full_seal_and_dispatch_us,
         t.phase3_flash_crash.reticulum500_fragments,
         t.phase3_flash_crash.reticulum500_deduped_messages,
-        m.combined_preemption_latency_us,
+        m.combined_full_seal_and_dispatch_us,
         PREEMPTION_SLA_US
     );
+    assert!(m.quic_full_seal_and_dispatch_us >= m.quic_dispatch_to_wakeup_us);
+    assert!(m.radio_full_seal_and_dispatch_us >= m.radio_dispatch_to_wakeup_us);
+
     let latency_ceiling_us = if cfg!(debug_assertions) {
         // Unoptimized debug builds run pure-Rust curve25519-dalek scalar mul ~20x slower;
         // strict < 1,000 us (< 1 ms) SLA is enforced in `--release` builds & CLI benchmarks.
@@ -329,21 +349,35 @@ async fn five_node_spoofing_resilience_and_sub_ms_flash_crash_preemption_with_dm
         PREEMPTION_SLA_US
     };
     assert!(
-        m.quic_preemption_latency_us < latency_ceiling_us,
-        "pooled QUIC preemption took {} us (>= {} us ceiling)",
-        m.quic_preemption_latency_us,
+        m.quic_dispatch_to_wakeup_us < latency_ceiling_us,
+        "pooled QUIC dispatch-to-wakeup took {} us (>= {} us ceiling)",
+        m.quic_dispatch_to_wakeup_us,
         latency_ceiling_us
     );
     assert!(
-        m.radio_preemption_latency_us < latency_ceiling_us,
-        "Reticulum500 KISS radio preemption took {} us (>= {} us ceiling)",
-        m.radio_preemption_latency_us,
+        m.radio_dispatch_to_wakeup_us < latency_ceiling_us,
+        "Reticulum500 KISS dispatch-to-wakeup took {} us (>= {} us ceiling)",
+        m.radio_dispatch_to_wakeup_us,
+        latency_ceiling_us
+    );
+    assert!(
+        m.quic_full_seal_and_dispatch_us < latency_ceiling_us,
+        "pooled QUIC full sign+seal+dispatch took {} us (>= {} us ceiling)",
+        m.quic_full_seal_and_dispatch_us,
+        latency_ceiling_us
+    );
+    assert!(
+        m.radio_full_seal_and_dispatch_us < latency_ceiling_us,
+        "Reticulum500 KISS full sign+seal+dispatch took {} us (>= {} us ceiling)",
+        m.radio_full_seal_and_dispatch_us,
         latency_ceiling_us
     );
     #[cfg(not(debug_assertions))]
     {
-        assert!(m.quic_preemption_within_1ms);
-        assert!(m.radio_preemption_within_1ms);
+        assert!(m.quic_dispatch_within_1ms);
+        assert!(m.radio_dispatch_within_1ms);
+        assert!(m.quic_full_within_1ms);
+        assert!(m.radio_full_within_1ms);
     }
 
     // 4. Verify sealed `DMR1` journal on disk + fail-closed tamper detection.

@@ -71,24 +71,39 @@ async fn main() -> ExitCode {
                 t.policy_refinement.cvc5_executed
             );
             println!(
-                "  Phase 2 Spoof : OFI_raw={}, OFI_purified={} (quorum={}), Morse_after_glitch={}, Byzantine_excluded={}, false_preemptions={}",
+                "  Phase 2 Spoof : OFI_raw={}, OFI_purified={} (quorum={}), L3_glitch={}, Morse_after_glitch={}, Byzantine_excluded={}, watchers_armed={}, observed_false_preemptions={}",
                 t.phase2_spoof_glitch.honest_ofi_raw_i64,
                 t.phase2_spoof_glitch.honest_ofi_purified_i64,
                 t.phase2_spoof_glitch.quorum_ofi_purified_i64,
+                t.phase2_spoof_glitch.l3_glitch_driven,
                 t.phase2_spoof_glitch.quorum_morse_regime_after_glitch,
                 t.phase2_spoof_glitch.byzantine_outlier_excluded,
+                t.phase2_spoof_glitch.phase2_watchers_armed,
                 t.phase2_spoof_glitch.false_preemptions
             );
             println!(
-                "  Phase 3 Crash : Morse={}, micro_price_e4={}, envelope={} B, QUIC_preempt={} ({} us, pool_reuse={}), Reticulum500_preempt={} ({} us, frags={}, dedup={})",
+                "  Phase 3 Crash : Morse={}, micro_price_e4={}, envelope={} B, sign+seal={} us",
                 t.phase3_flash_crash.quorum_morse_regime,
                 t.phase3_flash_crash.quorum_micro_price_e4,
                 t.phase3_flash_crash.revocation_envelope_bytes,
-                t.phase3_flash_crash.quic_lease_preempted,
-                m.quic_preemption_latency_us,
-                m.quic_pool_reuse_count,
-                t.phase3_flash_crash.radio_lease_preempted,
-                m.radio_preemption_latency_us,
+                m.sign_and_seal_latency_us
+            );
+            println!(
+                "    QUIC path   : watcher_cancelled={}, daemon_revoked={} ({}), dispatch={} us, full_seal+dispatch={} us, pool_reuse={}",
+                t.phase3_flash_crash.quic_orchestrator_watcher_cancelled,
+                t.phase3_flash_crash.quic_daemon_node_revoked,
+                t.phase3_flash_crash.quic_post_revocation_deny_reason,
+                m.quic_dispatch_to_wakeup_us,
+                m.quic_full_seal_and_dispatch_us,
+                m.quic_pool_reuse_count
+            );
+            println!(
+                "    Radio path  : watcher_cancelled={}, daemon_revoked={} ({}), dispatch={} us, full_seal+dispatch={} us, frags={}, dedup={}",
+                t.phase3_flash_crash.radio_orchestrator_watcher_cancelled,
+                t.phase3_flash_crash.radio_daemon_node_revoked,
+                t.phase3_flash_crash.radio_post_revocation_deny_reason,
+                m.radio_dispatch_to_wakeup_us,
+                m.radio_full_seal_and_dispatch_us,
                 t.phase3_flash_crash.reticulum500_fragments,
                 t.phase3_flash_crash.reticulum500_deduped_messages
             );

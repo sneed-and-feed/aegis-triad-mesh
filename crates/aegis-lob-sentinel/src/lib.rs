@@ -29,8 +29,9 @@ pub use sentinel::{
     Phase2SpoofGlitchMetrics, Phase3FlashCrashMetrics, RATCHET_REVOCATION_BYTES,
     SentinelBenchmarkOutcome, SentinelConfig, SentinelDeterministicTelemetry, SentinelError,
     SentinelTickRow, build_lob_execute_tool_spec, build_phase1_nominal_events,
-    build_phase2_spoofing_events, build_phase3_flash_crash_events, report_within_lob_collar,
-    run_five_node_sentinel_benchmark,
+    build_phase2_l3_glitch_events, build_phase2_spoofing_events, build_phase3_flash_crash_events,
+    report_within_lob_collar, run_five_node_sentinel_benchmark,
+    should_trigger_flash_crash_preemption,
 };
 
 pub const SENTINEL_VERSION: &str = env!("CARGO_PKG_VERSION");
