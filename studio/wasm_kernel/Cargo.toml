@@ -1,0 +1,18 @@
+[package]
+name = "aegis_studio_wasm"
+version = "0.2.0"
+edition = "2024"
+license = "CC0-1.0"
+description = "Zero-dependency #![no_std] WASM SIMD128 kernel for Aegis Swarm & LOB Studio"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
