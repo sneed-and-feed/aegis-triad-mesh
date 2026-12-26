@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "servers": {
+    "upstream": {
+      "aegis_arena_telemetry": {
+        "interfaceCidHex": "dc9456263c052719605a596af063f34bc87c0f9f510dc5a363d88acc21e07948",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "aegis_verify_formal_invariants": {
+        "interfaceCidHex": "21a33e505c4d1f590d2cb4fc4dbb420d0b1c21470d0b4b47389388c6c337c274",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "lob_morse_regime_audit": {
+        "interfaceCidHex": "68605d9accccb062d3de2d05e060889b760bd5e9d1089b8e6ac3543aabfa1f9c",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "lob_purify_l3_stream": {
+        "interfaceCidHex": "716c153ebfa69f2492c515bc7318fd7706954647b433a23b5be0574a7b40d7e1",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "stylo_gnc_6dof_audit": {
+        "interfaceCidHex": "6a5cd851b9250fd4396cab6228d184511a9da1d21f89fd97004408b469afe31f",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "stylo_track_sequence_y8": {
+        "interfaceCidHex": "6401e95125e76a236972debc126fd61f442f5b063e61ba329f60d94c93769acb",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_cayley_so16": {
+        "interfaceCidHex": "92cf57a7431c343e66ea908f79c428d877f16168f9ae2108d50539d77ecdf0ee",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_kelvin_mandel_so6": {
+        "interfaceCidHex": "29ec3d9c7f70c02fb2b28d003806df68e5f0c53943fed45d3e8b5b0d8bcc3c11",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_moreau_contact_se2": {
+        "interfaceCidHex": "db24cd464a71d4e46ef7510a035e264ffb6a461ded3f815884048158e7d03857",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_morse_gate_1d": {
+        "interfaceCidHex": "bc9b300fe34169233c590ad2a2ef161e80360111f9c0e048aa564be834369758",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_pathion_q88_mul": {
+        "interfaceCidHex": "f72c5a897fe50a4d06c64fc6f8730b28151ff80cbdac90e1b3cb506e26708409",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
+      "triad_so_skew_step": {
+        "interfaceCidHex": "b05de62eb1fa43157e652d1c3333003ffc5ca00feb38619a50bf2bd90c120044",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      }
+    }
+  }
+}
