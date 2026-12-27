@@ -9,13 +9,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WASM_CRATE_DIR="${SCRIPT_DIR}/wasm_kernel"
 WASM_OUT="${WASM_CRATE_DIR}/target/wasm32-unknown-unknown/release/aegis_studio_wasm.wasm"
 TEMPLATE_HTML="${SCRIPT_DIR}/template.html"
-STUDIO_HTML="${SCRIPT_DIR}/aegis_swarm_studio.html"
+STUDIO_HTML="${1:-${SCRIPT_DIR}/aegis_swarm_studio.html}"
 
-RUSTFLAGS="-C target-feature=+simd128" \
-  cargo build \
-    --manifest-path "${WASM_CRATE_DIR}/Cargo.toml" \
-    --target wasm32-unknown-unknown \
-    --release
+(
+  cd "${WASM_CRATE_DIR}"
+  RUSTFLAGS="-C target-feature=+simd128" \
+    cargo build \
+      --target wasm32-unknown-unknown \
+      --release
+)
 
 python3 - "${WASM_OUT}" "${TEMPLATE_HTML}" "${STUDIO_HTML}" <<'PYEOF'
 import base64
@@ -41,7 +43,7 @@ html = html.replace("{{WASM_BYTES_LEN}}", str(len(wasm_bytes)))
 html = html.replace("{{WASM_SHA256_SHORT}}", sha256[:16])
 html = html.replace("{{WASM_SIMD_OPCODE_COUNT}}", str(simd_prefix_count))
 
-out_path.write_text(html, encoding="utf-8")
+out_path.write_text(html, encoding="utf-8", newline="\n")
 print(
     f"Built {out_path.name}: embedded {len(wasm_bytes)} B WASM SIMD128 "
     f"(sha256={sha256[:16]}..., simd_0xfd_bytes={simd_prefix_count}, html={out_path.stat().st_size} B)"
