@@ -732,8 +732,8 @@ fn run_real_swarm_tracker(inject_decoys: bool, seed: u32) -> (u32, f32, f32, u32
                         let ay = meas_y[m] - tracks[t_idx].y;
                         let a_norm = sqrt_f32(ax * ax + ay * ay);
                         let align_pen = if v_norm > 1.0 && a_norm > 0.25 {
-                            let cos_t = (ax * tracks[t_idx].vx + ay * tracks[t_idx].vy)
-                                / (a_norm * v_norm);
+                            let cos_t =
+                                (ax * tracks[t_idx].vx + ay * tracks[t_idx].vy) / (a_norm * v_norm);
                             let pen = 1.0 - cos_t;
                             if pen > 0.0 { pen * 8.0 } else { 0.0 }
                         } else {
@@ -1237,8 +1237,18 @@ pub extern "C" fn run_sovereign_lob_sim(flags: u32) -> u32 {
             ask_signed_flow[g + 2],
             ask_signed_flow[g + 3],
         ];
-        let bm = [bid_mask[g], bid_mask[g + 1], bid_mask[g + 2], bid_mask[g + 3]];
-        let am = [ask_mask[g], ask_mask[g + 1], ask_mask[g + 2], ask_mask[g + 3]];
+        let bm = [
+            bid_mask[g],
+            bid_mask[g + 1],
+            bid_mask[g + 2],
+            bid_mask[g + 3],
+        ];
+        let am = [
+            ask_mask[g],
+            ask_mask[g + 1],
+            ask_mask[g + 2],
+            ask_mask[g + 3],
+        ];
         ofi_raw += simd_dot4(bf, ones) + simd_dot4(af, ones);
         ofi_purified += simd_dot4(bf, bm) + simd_dot4(af, am);
         g += 4;
@@ -1298,12 +1308,16 @@ pub extern "C" fn run_sovereign_lob_sim(flags: u32) -> u32 {
     }
 
     let mid_price = 0.5 * (best_bid + best_ask);
-    let micro_price =
-        (best_bid * best_ask_vol + best_ask * best_bid_vol) / (best_bid_vol + best_ask_vol).max(1.0);
+    let micro_price = (best_bid * best_ask_vol + best_ask * best_bid_vol)
+        / (best_bid_vol + best_ask_vol).max(1.0);
 
     // 6. Real collar check & STEP_MANEUVER I5 lease preemption
     let collar_half_width = 50.0f32;
-    let proposed_order_px = if out_of_collar { 10_120.0f32 } else { 10_002.0f32 };
+    let proposed_order_px = if out_of_collar {
+        10_120.0f32
+    } else {
+        10_002.0f32
+    };
     let mut collar_blocks = 0u32;
     if abs_f32(proposed_order_px - micro_price) > collar_half_width {
         collar_blocks += 1;
@@ -1311,7 +1325,12 @@ pub extern "C" fn run_sovereign_lob_sim(flags: u32) -> u32 {
     let lease_preempted = if morse_regime == 2 { 1.0f32 } else { 0.0f32 };
     let rev_frags = lora237_fragment_count(256) as f32;
     let checksum = simd_dot4(
-        [ofi_purified * 1.0e-4, micro_price * 1.0e-4, morse_regime as f32, 1.0],
+        [
+            ofi_purified * 1.0e-4,
+            micro_price * 1.0e-4,
+            morse_regime as f32,
+            1.0,
+        ],
         [1.0, 1.0, 1.0, 1.0],
     );
 
@@ -1356,33 +1375,45 @@ const fn chiral_ct_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
 }
 
 #[inline(always)]
-const fn chiral_ct_div_pow2_12(prod: i64) -> i64 {
-    let bias = (prod >> 63) & 4095;
-    (prod + bias) >> 12
+fn chiral_ct_lt_mask_u64(a: u64, b: u64) -> u64 {
+    let borrow_msb = ((!a) & b) | (((!a) | b) & a.wrapping_sub(b));
+    core::hint::black_box(((borrow_msb as i64) >> 63) as u64)
 }
 
 #[inline(always)]
-const fn chiral_ct_sdiv_q32(num: i64, denom: i64) -> i64 {
-    let sign = num >> 63;
-    let abs_num = ((num ^ sign) - sign) as u64;
-    let d = denom as u64;
+const fn chiral_ct_trunc_shr<const K: u32>(v: i64) -> i64 {
+    let bias = (v >> 63) & ((1i64 << K) - 1);
+    v.wrapping_add(bias) >> K
+}
 
-    let mut rem = abs_num;
-    let mut q = 0u64;
-    let mut step = 0u32;
-    while step < 32 {
-        let bit = 31 - step;
-        let shifted_d = d << bit;
-        let borrow = (rem.wrapping_sub(shifted_d)) >> 63;
-        let keep = 1u64 - borrow;
-        let mask = 0u64.wrapping_sub(keep);
-        rem = rem.wrapping_sub(shifted_d & mask);
-        q |= keep << bit;
-        step += 1;
-    }
+#[inline(always)]
+const fn chiral_ct_div_pow2_12(prod: i64) -> i64 {
+    chiral_ct_trunc_shr::<12>(prod)
+}
 
-    let qi = q as i64;
-    (qi ^ sign) - sign
+#[inline(always)]
+const fn chiral_nr_step_q54(d: u32, r: u32) -> u32 {
+    let p = (((d as u64) * (r as u64) + 0x00FF_FFFFu64) >> 24) as u32;
+    let q = 0x8000_0000u32 - p;
+    (((r as u64) * (q as u64)) >> 30) as u32
+}
+
+#[inline(always)]
+fn chiral_ct_recip_polish_step(d: u32, r: u32) -> u32 {
+    let next_r = (r as u64) + 1;
+    let prod = (d as u64) * next_r;
+    let le_mask = !chiral_ct_lt_mask_u64(1u64 << 54, prod);
+    (r as u64 + (1u64 & le_mask)) as u32
+}
+
+#[inline(always)]
+fn chiral_ct_recip_octave_q54(d: u32) -> u32 {
+    let r0 = 1_515_870_810u32 - (((505_290_270u64 * (d as u64)) >> 24) as u32);
+    let r1 = chiral_nr_step_q54(d, r0);
+    let r2 = chiral_nr_step_q54(d, r1);
+    let r3 = chiral_nr_step_q54(d, r2);
+    let r4 = chiral_ct_recip_polish_step(d, r3);
+    chiral_ct_recip_polish_step(d, r4)
 }
 
 /// 4-lane SIMD128 `i32x4_abs` + `i32x4_add` Besov shell $\ell^1$ reduction (`|p[i]| + |m[i]|`).
@@ -1467,32 +1498,54 @@ impl ChiralDyadicCell64 {
     };
 
     #[inline(always)]
-    pub const fn cayley_so2_q12(x: i32, y: i32, w_q12: i32) -> (i32, i32) {
-        let w = chiral_ct_clamp_i64(w_q12 as i64, -4096, 4096);
-        let s2: i64 = 1 << 24;
-        let ww = w * w;
-        let denom = s2 + ww;
-        let n1 = s2 - ww;
+    pub fn cayley_so2_q12(x: i32, y: i32, w_q12: i32) -> (i32, i32) {
+        let w = chiral_ct_clamp_i64(w_q12 as i64, -4096, 4096) as i32;
+        let w2 = (w * w) as u32;
+        let d = (1u32 << 24) + w2;
+        let r = chiral_ct_recip_octave_q54(d);
+        let n1 = (1u32 << 24) - w2;
         let n2 = 8192 * w;
-        let num_x = n1 * (x as i64) - n2 * (y as i64);
-        let num_y = n2 * (x as i64) + n1 * (y as i64);
-        let qx = chiral_ct_sdiv_q32(num_x, denom);
-        let qy = chiral_ct_sdiv_q32(num_y, denom);
-        let cx = chiral_ct_clamp_i64(qx, i32::MIN as i64, i32::MAX as i64) as i32;
-        let cy = chiral_ct_clamp_i64(qy, i32::MIN as i64, i32::MAX as i64) as i32;
-        (cx, cy)
+        let c_q30 = (((n1 as u64) * (r as u64)) >> 24) as i32;
+        let s_q30 = chiral_ct_trunc_shr::<24>((n2 as i64) * (r as i64)) as i32;
+        let vx = (c_q30 as i64) * (x as i64) - (s_q30 as i64) * (y as i64);
+        let vy = (s_q30 as i64) * (x as i64) + (c_q30 as i64) * (y as i64);
+        let qx = chiral_ct_trunc_shr::<30>(vx);
+        let qy = chiral_ct_trunc_shr::<30>(vy);
+        let nx = chiral_ct_clamp_i64(qx, i32::MIN as i64, i32::MAX as i64) as i32;
+        let ny = chiral_ct_clamp_i64(qy, i32::MIN as i64, i32::MAX as i64) as i32;
+        (nx, ny)
     }
 
     #[inline]
     pub fn besov_peak_norm(&self, s_shift: u32) -> u64 {
         let s = if s_shift > 2 { 2 } else { s_shift };
         let lo = simd_besov_shell_l1_4(
-            [self.u_plus[0], self.u_plus[1], self.u_plus[2], self.u_plus[3]],
-            [self.u_minus[0], self.u_minus[1], self.u_minus[2], self.u_minus[3]],
+            [
+                self.u_plus[0],
+                self.u_plus[1],
+                self.u_plus[2],
+                self.u_plus[3],
+            ],
+            [
+                self.u_minus[0],
+                self.u_minus[1],
+                self.u_minus[2],
+                self.u_minus[3],
+            ],
         );
         let hi = simd_besov_shell_l1_4(
-            [self.u_plus[4], self.u_plus[5], self.u_plus[6], self.u_plus[7]],
-            [self.u_minus[4], self.u_minus[5], self.u_minus[6], self.u_minus[7]],
+            [
+                self.u_plus[4],
+                self.u_plus[5],
+                self.u_plus[6],
+                self.u_plus[7],
+            ],
+            [
+                self.u_minus[4],
+                self.u_minus[5],
+                self.u_minus[6],
+                self.u_minus[7],
+            ],
         );
         let mut acc = 0u64;
         acc = acc.saturating_add(lo[0]);
@@ -1508,8 +1561,17 @@ impl ChiralDyadicCell64 {
 
     #[inline]
     pub fn homochiral_norm(&self) -> u64 {
-        simd_abs_sum_4([self.u_plus[0], self.u_plus[1], self.u_plus[2], self.u_plus[3]])
-            + simd_abs_sum_4([self.u_plus[4], self.u_plus[5], self.u_plus[6], self.u_plus[7]])
+        simd_abs_sum_4([
+            self.u_plus[0],
+            self.u_plus[1],
+            self.u_plus[2],
+            self.u_plus[3],
+        ]) + simd_abs_sum_4([
+            self.u_plus[4],
+            self.u_plus[5],
+            self.u_plus[6],
+            self.u_plus[7],
+        ])
     }
 
     #[inline]
@@ -1766,8 +1828,22 @@ mod tests {
         // 1. Surge damping + L2 non-increase over multi-shell state including i32::MIN corners
         unsafe {
             CHIRAL_IN_I32 = [
-                180_000, -120_000, 90_000, -60_000, 40_000, -20_000, 10_000, i32::MIN,
-                -150_000, 100_000, -80_000, 50_000, -30_000, 15_000, -8_000, i32::MIN,
+                180_000,
+                -120_000,
+                90_000,
+                -60_000,
+                40_000,
+                -20_000,
+                10_000,
+                i32::MIN,
+                -150_000,
+                100_000,
+                -80_000,
+                50_000,
+                -30_000,
+                15_000,
+                -8_000,
+                i32::MIN,
             ];
         }
         let n_slots = wasm_chiral_dyadic_besov_step(32, 100_000, 0, 2048, 0, 4);
@@ -1806,5 +1882,26 @@ mod tests {
         }
         wasm_chiral_dyadic_besov_step(0, u32::MAX, u32::MAX, 0, 0, 0);
         assert_eq!(unsafe { CHIRAL_METRICS_U64[8] as i64 }, -65_536);
+
+        // 4. Exact single-octave NR reciprocal + 0/90-degree invariance
+        for d in [
+            1u32 << 24,
+            (1u32 << 24) + 1,
+            (1u32 << 24) + (1u32 << 23),
+            (1u32 << 25) - 1,
+            1u32 << 25,
+        ] {
+            let expected = ((1u64 << 54) / (d as u64)) as u32;
+            assert_eq!(chiral_ct_recip_octave_q54(d), expected);
+        }
+        assert_eq!(ChiralDyadicCell64::cayley_so2_q12(1, 0, 0), (1, 0));
+        assert_eq!(
+            ChiralDyadicCell64::cayley_so2_q12(123_456, -789_012, 4096),
+            (789_012, 123_456)
+        );
+        assert_eq!(
+            ChiralDyadicCell64::cayley_so2_q12(123_456, -789_012, -4096),
+            (-789_012, -123_456)
+        );
     }
 }

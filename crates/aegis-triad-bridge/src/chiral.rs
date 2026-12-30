@@ -84,6 +84,49 @@ fn ct_min_u64(a: u64, b: u64) -> u64 {
     (a & lt) | (b & !lt)
 }
 
+/// Branchless truncating-toward-zero arithmetic right shift by `K` bits (`v / 2^K`).
+/// Eliminates two's-complement negative floor stalls using pure ALU ops.
+#[inline(always)]
+#[must_use]
+pub const fn ct_trunc_shr<const K: u32>(v: i64) -> i64 {
+    let bias = (v >> 63) & ((1i64 << K) - 1);
+    v.wrapping_add(bias) >> K
+}
+
+/// Single Newton-Raphson reciprocal refinement step in `Q54` for `d in [2^24, 2^25]`.
+#[inline(always)]
+#[must_use]
+pub const fn nr_step_q54(d: u32, r: u32) -> u32 {
+    let p = (((d as u64) * (r as u64) + 0x00FF_FFFFu64) >> 24) as u32;
+    let q = 0x8000_0000u32 - p;
+    (((r as u64) * (q as u64)) >> 30) as u32
+}
+
+/// Branchless +1 ULP polish: increments `r` iff `d * (r + 1) <= 2^54`.
+#[inline(always)]
+#[must_use]
+fn ct_recip_polish_step(d: u32, r: u32) -> u32 {
+    let next_r = (r as u64) + 1;
+    let prod = (d as u64) * next_r;
+    // `lt = u64::MAX` iff `2^54 < prod`, so `!lt = u64::MAX` iff `prod <= 2^54`.
+    let le_mask = !ct_lt_mask_u64(1u64 << 54, prod);
+    (r as u64 + (1u64 & le_mask)) as u32
+}
+
+/// Single-octave exact reciprocal: returns `floor(2^54 / d)` with 0 ULP error across
+/// all `16,777,217` integers `d in [2^24, 2^25]`, guaranteeing `d * r <= 2^54` and exact
+/// identity/90-degree rotations at `w = 0, ±4096`. Zero loops, zero branches, zero `idiv`.
+#[inline(always)]
+#[must_use]
+pub fn ct_recip_octave_q54(d: u32) -> u32 {
+    let r0 = 1_515_870_810u32 - (((505_290_270u64 * (d as u64)) >> 24) as u32);
+    let r1 = nr_step_q54(d, r0);
+    let r2 = nr_step_q54(d, r1);
+    let r3 = nr_step_q54(d, r2);
+    let r4 = ct_recip_polish_step(d, r3);
+    ct_recip_polish_step(d, r4)
+}
+
 /// 8-shell Littlewood-Paley chiral dyadic cascade cell occupying exactly one
 /// 64-byte cache line (`2 x 32 B`, aligned for 128-bit/256-bit SIMD lanes).
 #[repr(C, align(64))]
@@ -135,13 +178,33 @@ impl ChiralDyadicCell64 {
         Self::ct_clamp_i64(v, lo, hi)
     }
 
+    /// Branchless truncating-toward-zero arithmetic right shift by `K` bits (`v / 2^K`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn ct_trunc_shr<const K: u32>(v: i64) -> i64 {
+        ct_trunc_shr::<K>(v)
+    }
+
     /// Branchless truncating-toward-zero division by 4096 (`prod / 4096`),
     /// eliminating two's-complement `-1` negative floor stalls.
     #[inline(always)]
     #[must_use]
     pub const fn ct_div_pow2_12(prod: i64) -> i64 {
-        let bias = (prod >> 63) & 4095;
-        prod.wrapping_add(bias) >> 12
+        ct_trunc_shr::<12>(prod)
+    }
+
+    /// Single Newton-Raphson reciprocal step in `Q54` for `d in [2^24, 2^25]`.
+    #[inline(always)]
+    #[must_use]
+    pub const fn nr_step_q54(d: u32, r: u32) -> u32 {
+        nr_step_q54(d, r)
+    }
+
+    /// Single-octave exact reciprocal `floor(2^54 / d)` for `d in [2^24, 2^25]`.
+    #[inline(always)]
+    #[must_use]
+    pub fn ct_recip_octave_q54(d: u32) -> u32 {
+        ct_recip_octave_q54(d)
     }
 
     /// Hardware-constant-time signed truncating division `num / denom`
@@ -298,8 +361,9 @@ impl ChiralDyadicCell64 {
         }
     }
 
-    /// Overflow-free, `idiv`-free constant-time rational Cayley `SO(2)` rotor for
-    /// `w_q12 in [-4096, 4096]`.
+    /// Overflow-free, `idiv`-free, loop-free constant-time rational Cayley `SO(2)` rotor for
+    /// `w_q12 in [-4096, 4096]`, backed by exact single-octave Newton-Raphson reciprocal
+    /// [`ct_recip_octave_q54`] and shared `Q30` `(c_q30, s_q30)` rotor coefficients.
     ///
     /// Unbounded invariant:
     /// `(x' as i128)^2 + (y' as i128)^2 <= (x as i128)^2 + (y as i128)^2`
@@ -307,19 +371,21 @@ impl ChiralDyadicCell64 {
     #[inline(always)]
     #[must_use]
     pub fn cayley_so2_q12(x: i32, y: i32, w_q12: i32) -> (i32, i32) {
-        let w = Self::ct_clamp_i64(w_q12 as i64, -4096, 4096);
-        let s2: i64 = 1 << 24; // 4096^2
-        let ww = w * w;
-        let denom = s2 + ww;
-        let n1 = s2 - ww;
+        let w = Self::ct_clamp_i64(w_q12 as i64, -4096, 4096) as i32;
+        let w2 = (w * w) as u32;
+        let d = (1u32 << 24) + w2;
+        let r = ct_recip_octave_q54(d);
+        let n1 = (1u32 << 24) - w2;
         let n2 = 8192 * w;
-        let num_x = n1 * (x as i64) - n2 * (y as i64);
-        let num_y = n2 * (x as i64) + n1 * (y as i64);
-        let qx = Self::ct_sdiv_q32(num_x, denom);
-        let qy = Self::ct_sdiv_q32(num_y, denom);
-        let cx = Self::ct_clamp_i64(qx, i32::MIN as i64, i32::MAX as i64) as i32;
-        let cy = Self::ct_clamp_i64(qy, i32::MIN as i64, i32::MAX as i64) as i32;
-        (cx, cy)
+        let c_q30 = (((n1 as u64) * (r as u64)) >> 24) as i32;
+        let s_q30 = ct_trunc_shr::<24>((n2 as i64) * (r as i64)) as i32;
+        let vx = (c_q30 as i64) * (x as i64) - (s_q30 as i64) * (y as i64);
+        let vy = (s_q30 as i64) * (x as i64) + (c_q30 as i64) * (y as i64);
+        let qx = ct_trunc_shr::<30>(vx);
+        let qy = ct_trunc_shr::<30>(vy);
+        let nx = Self::ct_clamp_i64(qx, i32::MIN as i64, i32::MAX as i64) as i32;
+        let ny = Self::ct_clamp_i64(qy, i32::MIN as i64, i32::MAX as i64) as i32;
+        (nx, ny)
     }
 
     /// Pure scale-dependent viscous damping stage using truncating `/ 4096` arithmetic.
@@ -638,6 +704,72 @@ mod tests {
                 assert_eq!(ChiralDyadicCell64::ct_sdiv_q32(num, d), num / d);
             }
         }
+    }
+
+    #[test]
+    fn ct_recip_octave_q54_boundary_and_identity_exact() {
+        // Exact endpoints and midpoint
+        for d in [
+            1u32 << 24,
+            (1u32 << 24) + 1,
+            (1u32 << 24) + (1u32 << 23),
+            (1u32 << 25) - 1,
+            1u32 << 25,
+        ] {
+            let expected = ((1u64 << 54) / (d as u64)) as u32;
+            let actual = ct_recip_octave_q54(d);
+            assert_eq!(actual, expected, "ct_recip_octave_q54 mismatch at d={d}");
+            assert!((d as u64) * (actual as u64) <= (1u64 << 54));
+        }
+        // Exact identity at w = 0 and exact 90-degree rotation at w = +/-4096
+        for &(x, y) in &[
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (123_456, -789_012),
+            (i32::MAX, i32::MIN),
+        ] {
+            assert_eq!(ChiralDyadicCell64::cayley_so2_q12(x, y, 0), (x, y));
+        }
+        assert_eq!(
+            ChiralDyadicCell64::cayley_so2_q12(123_456, -789_012, 4096),
+            (789_012, 123_456)
+        );
+        assert_eq!(
+            ChiralDyadicCell64::cayley_so2_q12(123_456, -789_012, -4096),
+            (-789_012, -123_456)
+        );
+        assert_eq!(ChiralDyadicCell64::cayley_so2_q12(1, 0, 0), (1, 0));
+        assert_eq!(ChiralDyadicCell64::cayley_so2_q12(0, 1, 4096), (-1, 0));
+        assert_eq!(ChiralDyadicCell64::cayley_so2_q12(1, 0, -4096), (0, -1));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn ct_recip_octave_q54_exhaustive_0_ulp() {
+        let mut max_nr3_err = 0u64;
+        for d in (1u32 << 24)..=(1u32 << 25) {
+            let expected = (1u64 << 54) / (d as u64);
+            let r0 = 1_515_870_810u32 - (((505_290_270u64 * (d as u64)) >> 24) as u32);
+            let r1 = nr_step_q54(d, r0);
+            let r2 = nr_step_q54(d, r1);
+            let r3 = nr_step_q54(d, r2);
+            assert!(
+                (r3 as u64) <= expected,
+                "r3 overestimated at d={d}: r3={r3} > expected={expected}"
+            );
+            let err = expected - (r3 as u64);
+            if err > max_nr3_err {
+                max_nr3_err = err;
+            }
+            assert!(err <= 2, "r3 error exceeded 2 ULP at d={d}: err={err}");
+            let exact = ct_recip_octave_q54(d) as u64;
+            assert_eq!(
+                exact, expected,
+                "ct_recip_octave_q54 != floor(2^54 / d) at d={d}"
+            );
+        }
+        assert!(max_nr3_err <= 2);
     }
 
     #[test]
