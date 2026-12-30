@@ -198,7 +198,7 @@ jobs:
           fi
           echo "PASS: committed studio has strict offline CSP, zero external assets, and zero unsafe DOM sinks."
 
-      - name: Run headless Chrome file:// WASM SIMD128 & 13/13 causal self-test (committed studio)
+      - name: Run headless Chrome file:// WASM SIMD128 & 14/14 causal self-test (committed studio)
         shell: bash
         run: |
           set -euo pipefail
@@ -212,9 +212,9 @@ jobs:
             --dump-dom \
             "file://${PWD}/studio/aegis_swarm_studio.html" > /tmp/ci_studio_dom.html
           grep -Fq 'id="wasm-status-badge">WASM SIMD128 + BLAKE3: LIVE</span>' /tmp/ci_studio_dom.html
-          grep -Fq 'id="footer-selftest-summary">Self-test PASS (13/13 checks)</span>' /tmp/ci_studio_dom.html
+          grep -Fq 'id="footer-selftest-summary">Self-test PASS (14/14 checks)</span>' /tmp/ci_studio_dom.html
           rm -f /tmp/ci_studio_dom.html
-          echo "PASS: headless Chrome verified committed studio WASM SIMD128 + BLAKE3 live and 13/13 causal self-tests PASS over file://."
+          echo "PASS: headless Chrome verified committed studio WASM SIMD128 + BLAKE3 live and 14/14 causal self-tests PASS over file://."
 
       - name: Rebuild single-file WASM SIMD128 Studio & verify zero drift against committed HTML
         shell: bash

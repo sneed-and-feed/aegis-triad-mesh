@@ -863,6 +863,45 @@
         };
       }
 
+      function runChiralDyadicBesovStep(uPlus, uMinus, nuBaseQ12, besovCap, pitchQ12, sShift, steps) {
+        const inPtr = wasmExports.get_chiral_in_ptr();
+        const outPtr = wasmExports.get_chiral_out_ptr();
+        const metricsPtr = wasmExports.get_chiral_metrics_ptr();
+        const inView = new Int32Array(wasmExports.memory.buffer, inPtr, 16);
+        for (let i = 0; i < 8; i += 1) {
+          inView[i] = uPlus[i] | 0;
+          inView[8 + i] = uMinus[i] | 0;
+        }
+        const capBig = BigInt(besovCap);
+        const capLo = Number(capBig & 0xffffffffn);
+        const capHi = Number((capBig >> 32n) & 0xffffffffn);
+        wasmExports.wasm_chiral_dyadic_besov_step(
+          nuBaseQ12 >>> 0,
+          capLo >>> 0,
+          capHi >>> 0,
+          pitchQ12 >>> 0,
+          sShift >>> 0,
+          steps >>> 0
+        );
+        const outView = new Int32Array(wasmExports.memory.buffer, outPtr, 16);
+        const mView = new BigUint64Array(wasmExports.memory.buffer, metricsPtr, 10);
+        const l2Before = mView[2] | (mView[3] << 64n);
+        const l2After = mView[4] | (mView[5] << 64n);
+        const chiralitySigned = Number(BigInt.asIntN(64, mView[8]));
+        return {
+          uPlusOut: Array.from(outView.subarray(0, 8)),
+          uMinusOut: Array.from(outView.subarray(8, 16)),
+          besovBefore: mView[0],
+          besovAfter: mView[1],
+          l2Before,
+          l2After,
+          homochiralAfter: mView[6],
+          heterochiralAfter: mView[7],
+          chiralityQ16: chiralitySigned,
+          besovS0After: mView[9],
+        };
+      }
+
       function drawSwarmCanvas(state, flags) {
         const canvas = document.getElementById("canvas-swarm");
         const ctx = canvas.getContext("2d");
@@ -1387,6 +1426,58 @@
           `a=${dmr1A.tipChainHash.slice(0, 12)} b=${dmr1B.tipChainHash.slice(0, 12)}`
         );
 
+        // 6. Real WASM SIMD128 `i32x4_abs` ChiralDyadicCell64 L2 non-increase & Besov surge / negative-lane decay
+        const chiralSurge = runChiralDyadicBesovStep(
+          [180000, -120000, 90000, -60000, 40000, -20000, 10000, -2147483648],
+          [-150000, 100000, -80000, 50000, -30000, 15000, -8000, -2147483648],
+          32,
+          100000,
+          2048,
+          0,
+          4
+        );
+        const chiralNeg = runChiralDyadicBesovStep(
+          [-1, -1, -1, -1, -1, -1, -1, -1],
+          [-1, -1, -1, -1, -1, -1, -1, -1],
+          1,
+          0,
+          2048,
+          0,
+          1
+        );
+        const chiralHomo = runChiralDyadicBesovStep(
+          [65536, 0, 0, 0, 0, 0, 0, 0],
+          [0, 0, 0, 0, 0, 0, 0, 0],
+          0,
+          1000000,
+          4096,
+          0,
+          0
+        );
+        const chiralHetero = runChiralDyadicBesovStep(
+          [0, 0, 0, 0, 0, 0, 0, 0],
+          [0, 0, 0, 0, 0, 0, 0, 65536],
+          0,
+          1000000,
+          0,
+          0,
+          0
+        );
+        const negAllZero =
+          chiralNeg.uPlusOut.every((v) => v === 0) &&
+          chiralNeg.uMinusOut.every((v) => v === 0);
+        record(
+          "wasm_simd128_chiral_besov",
+          chiralSurge.l2After <= chiralSurge.l2Before &&
+            chiralSurge.besovAfter < chiralSurge.besovBefore &&
+            chiralNeg.besovBefore === 16n &&
+            chiralNeg.besovAfter === 0n &&
+            negAllZero &&
+            chiralHomo.chiralityQ16 === 65536 &&
+            chiralHetero.chiralityQ16 === -65536,
+          `besov=${chiralSurge.besovBefore}->${chiralSurge.besovAfter} neg_decay=${chiralNeg.besovBefore}->${chiralNeg.besovAfter} chi=${chiralHomo.chiralityQ16}/${chiralHetero.chiralityQ16}`
+        );
+
         const passed = checks.every((c) => c.ok);
         setText(
           "footer-selftest-summary",
@@ -1418,6 +1509,14 @@
               morseRegime: lobCrash.morseRegimeLabel,
               clockLevels: lobCrash.clockLevels,
               leasePreempted: lobCrash.leasePreempted,
+            },
+            chiralBesov: {
+              besovBefore: chiralSurge.besovBefore.toString(),
+              besovAfter: chiralSurge.besovAfter.toString(),
+              l2NonIncreasing: chiralSurge.l2After <= chiralSurge.l2Before,
+              negDecayZero: negAllZero && chiralNeg.besovAfter === 0n,
+              homoChiralityQ16: chiralHomo.chiralityQ16,
+              heteroChiralityQ16: chiralHetero.chiralityQ16,
             },
           },
         };

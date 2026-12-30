@@ -14,15 +14,17 @@ use mesh_oracle::OracleQuorumPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::gnc_guard::{
-    GuardedGncRunSummary, MorseUwbRocPoint, evaluate_morse_uwb_roc, load_stylo_swarm_policy,
-    run_guarded_6dof_gnc_docking,
+    GuardedGncRunSummary, HelicalChatterGncSummary, MorseUwbRocPoint, evaluate_morse_uwb_roc,
+    load_stylo_swarm_policy, run_guarded_6dof_gnc_docking, run_helical_chatter_bounded_gnc_check,
 };
 use crate::lora_radio::{
-    LiveOffGridLoraSession, OffGridLoraLoopReport, SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID,
-    build_offgrid_trust_setup,
+    HelicalLora237ContentionReport, LiveOffGridLoraSession, OffGridLoraLoopReport,
+    SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID, build_offgrid_trust_setup,
+    run_helical_lora237_contention_eval,
 };
 use crate::oracle_provider::{
-    ObserverTrackingSummary, SwarmScenarioKind, hex_encode, run_multi_gimbal_quorum,
+    ObserverTrackingSummary, Scenario05SeparationReport, SwarmScenarioKind, hex_encode,
+    run_multi_gimbal_quorum, run_scenario05_helical_corkscrew_eval,
 };
 
 /// Per-seed combined Blueprint 1 telemetry record.
@@ -577,4 +579,177 @@ fn write_gnc_docking_svg(out_dir: &Path, seeds: &[SeedEvalRecord]) -> Result<(),
     svg.push_str("</svg>\n");
     fs::write(out_dir.join("gnc_6dof_docking.svg"), svg)?;
     Ok(())
+}
+
+/// Per-seed additive `--helical-triad` evaluation telemetry record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HelicalTriadSeedRecord {
+    pub seed: u64,
+    pub scenario05: Scenario05SeparationReport,
+    pub moreau_chatter: HelicalChatterGncSummary,
+    pub lora237_contention: HelicalLora237ContentionReport,
+}
+
+/// Top-level deterministic `--helical-triad` evaluation report written to
+/// `helical_triad_summary.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HelicalTriadEvalReport {
+    pub base_seed: u64,
+    pub num_seeds: usize,
+    pub min_corkscrew_separation_accuracy: f64,
+    pub min_chirality_margin_q16: i32,
+    pub total_active_true_positives: usize,
+    pub total_decoy_true_negatives: usize,
+    pub total_decoy_false_positives: usize,
+    pub all_damped_intercepts_succeeded: bool,
+    pub max_damped_miss_distance_m: f64,
+    pub min_damped_moreau_delta_v_n: f32,
+    pub min_chatter_energy_reduction_pct: f64,
+    pub all_zero_keepout_penetration_verified: bool,
+    pub all_lora_revocations_preempted_under_saturation: bool,
+    pub all_i5_revocations_enforced: bool,
+    pub quic_endpoints_instantiated_total: usize,
+    pub total_lora_tx_wire_bytes_measured: u64,
+    pub total_lora_rx_wire_bytes_measured: u64,
+    pub seeds: Vec<HelicalTriadSeedRecord>,
+}
+
+/// Outputs produced by [`run_helical_triad_evaluation`].
+#[derive(Debug, Clone)]
+pub struct HelicalTriadEvalArtifacts {
+    pub report: HelicalTriadEvalReport,
+    pub summary_path: PathBuf,
+}
+
+/// Runs deterministic `num_seeds` Helical-Toroid Chiral Dyadic Triad evaluations starting from
+/// `base_seed`, emitting byte-identical `helical_triad_summary.json` into `out_dir`.
+pub async fn run_helical_triad_evaluation(
+    base_seed: u64,
+    num_seeds: usize,
+    out_dir: &Path,
+) -> Result<HelicalTriadEvalArtifacts, GuardError> {
+    const SCENARIO05_FRAMES: usize = 96;
+
+    fs::create_dir_all(out_dir)?;
+    let mut seed_records = Vec::with_capacity(num_seeds);
+
+    for idx in 0..num_seeds {
+        let seed = base_seed + idx as u64;
+        let scenario05 = run_scenario05_helical_corkscrew_eval(seed, SCENARIO05_FRAMES)?;
+        let moreau_chatter = run_helical_chatter_bounded_gnc_check(seed)?;
+        let lora237_contention = run_helical_lora237_contention_eval(seed)
+            .await
+            .map_err(|e| GuardError::Protocol(format!("helical lora237 contention: {e}")))?;
+
+        seed_records.push(HelicalTriadSeedRecord {
+            seed,
+            scenario05,
+            moreau_chatter,
+            lora237_contention,
+        });
+    }
+
+    let min_corkscrew_separation_accuracy = seed_records
+        .iter()
+        .map(|s| s.scenario05.separation_accuracy)
+        .fold(f64::INFINITY, f64::min);
+    let min_corkscrew_separation_accuracy = if min_corkscrew_separation_accuracy.is_finite() {
+        min_corkscrew_separation_accuracy
+    } else {
+        0.0
+    };
+    let min_chirality_margin_q16 = seed_records
+        .iter()
+        .map(|s| s.scenario05.chirality_margin_q16)
+        .min()
+        .unwrap_or(0);
+    let total_active_true_positives: usize = seed_records
+        .iter()
+        .map(|s| s.scenario05.active_true_positives)
+        .sum();
+    let total_decoy_true_negatives: usize = seed_records
+        .iter()
+        .map(|s| s.scenario05.decoy_true_negatives)
+        .sum();
+    let total_decoy_false_positives: usize = seed_records
+        .iter()
+        .map(|s| s.scenario05.decoy_false_positives)
+        .sum();
+    let all_damped_intercepts_succeeded = seed_records
+        .iter()
+        .all(|s| s.moreau_chatter.damped_intercept_success);
+    let max_damped_miss_distance_m = seed_records
+        .iter()
+        .map(|s| s.moreau_chatter.damped_final_miss_distance_m)
+        .fold(0.0f64, f64::max);
+    let min_damped_moreau_delta_v_n = seed_records
+        .iter()
+        .map(|s| s.moreau_chatter.damped_moreau_min_delta_v_n)
+        .fold(f32::INFINITY, f32::min);
+    let min_damped_moreau_delta_v_n = if min_damped_moreau_delta_v_n.is_finite() {
+        min_damped_moreau_delta_v_n
+    } else {
+        0.0
+    };
+    let min_chatter_energy_reduction_pct = seed_records
+        .iter()
+        .map(|s| s.moreau_chatter.chatter_energy_reduction_pct)
+        .fold(f64::INFINITY, f64::min);
+    let min_chatter_energy_reduction_pct = if min_chatter_energy_reduction_pct.is_finite() {
+        min_chatter_energy_reduction_pct
+    } else {
+        0.0
+    };
+    let all_zero_keepout_penetration_verified = seed_records
+        .iter()
+        .all(|s| s.moreau_chatter.zero_keepout_penetration_verified);
+    let all_lora_revocations_preempted_under_saturation = seed_records
+        .iter()
+        .all(|s| s.lora237_contention.revocation_preempted_under_saturation);
+    let all_i5_revocations_enforced = seed_records
+        .iter()
+        .all(|s| s.lora237_contention.i5_revocation_enforced);
+    let quic_endpoints_instantiated_total: usize = seed_records
+        .iter()
+        .map(|s| s.lora237_contention.quic_endpoints_instantiated)
+        .sum();
+    let total_lora_tx_wire_bytes_measured: u64 = seed_records
+        .iter()
+        .map(|s| s.lora237_contention.tx_wire_bytes_measured)
+        .sum();
+    let total_lora_rx_wire_bytes_measured: u64 = seed_records
+        .iter()
+        .map(|s| s.lora237_contention.rx_wire_bytes_measured)
+        .sum();
+
+    let report = HelicalTriadEvalReport {
+        base_seed,
+        num_seeds,
+        min_corkscrew_separation_accuracy,
+        min_chirality_margin_q16,
+        total_active_true_positives,
+        total_decoy_true_negatives,
+        total_decoy_false_positives,
+        all_damped_intercepts_succeeded,
+        max_damped_miss_distance_m,
+        min_damped_moreau_delta_v_n,
+        min_chatter_energy_reduction_pct,
+        all_zero_keepout_penetration_verified,
+        all_lora_revocations_preempted_under_saturation,
+        all_i5_revocations_enforced,
+        quic_endpoints_instantiated_total,
+        total_lora_tx_wire_bytes_measured,
+        total_lora_rx_wire_bytes_measured,
+        seeds: seed_records,
+    };
+
+    let summary_path = out_dir.join("helical_triad_summary.json");
+    let mut json = serde_json::to_string_pretty(&report)?;
+    json.push('\n');
+    fs::write(&summary_path, json)?;
+
+    Ok(HelicalTriadEvalArtifacts {
+        report,
+        summary_path,
+    })
 }

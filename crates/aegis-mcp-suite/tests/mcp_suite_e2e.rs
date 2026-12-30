@@ -2,7 +2,7 @@
 
 //! Comprehensive E2E integration tests for `aegis-mcp-suite` (Blueprint 3B) through
 //! `mesh_guard::ReferenceMonitorProxy`, covering:
-//! - All 12 deterministic Triad/Stylo/LOB MCP tools
+//! - All 13 deterministic Triad/Stylo/LOB MCP tools (incl. Tool #13 `triad_helical_dyadic_step`)
 //! - `policies/mcp-lock.json` & `policies/triad_mcp_suite.cedar`
 //! - Reference Monitor Invariants `I1` (descriptor pin tampering), `I2` (conservative top),
 //!   `I3` (schema validation), `I4` (spend cap + monotonic taint confinement),
@@ -10,6 +10,8 @@
 //!   `I7` (`A -> B -> A -> B -> A -> B` cyclic thrash quarantine & Morse spend-spike deferral)
 //! - Dual-era MCP `2025-11-25` (`stdio`) and `2026-07-28` (`server/discover` Streamable HTTP)
 //! - `cvc5` `symcc_refinement` monotonic narrowing proof over `policies/triad_mcp_suite.cedar`
+//! - Cross-repo bit-for-bit differential parity between `aegis_triad_bridge::ChiralDyadicCell64`
+//!   and `mesh_guard::ChiralDyadicCell64`
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -18,14 +20,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aegis_mcp_suite::{AEGIS_DEFAULT_SERVER_ID, AegisMcpServer, TOOL_NAMES};
+use aegis_triad_bridge::{
+    ChiralDyadicCell64 as BridgeChiralCell, HelicalPhaseT2 as BridgeHelicalPhase,
+};
 use mesh_guard::{
-    AuthContextProvider, BoxFuture, CausalReceiptJournal, DEFAULT_MAX_HTTP_HEADER_BYTES,
-    DEFAULT_MAX_HTTP_RESPONSE_BYTES, GuardError, HttpSecurityConfig, HttpServerConfig,
-    HttpUpstreamConfig, McpLockfile, MorseSpendGateConfig, ProtocolEra, ReferenceMonitorConfig,
-    ReferenceMonitorProxy, ResolvedAuthContext, ReverseCallPolicy, SchemaLimits,
-    SessionBudgetPolicy, SessionLeaseLedger, StaticAuthContextProvider, ToolAnnotations,
-    ToolDescriptor, UpstreamBackend, UpstreamHttpClient, bind_mcp_http_listener, serve_mcp_http,
-    validate_json_schema_definition,
+    AuthContextProvider, BoxFuture, CausalReceiptJournal, ChiralDyadicCell64 as GuardChiralCell,
+    DEFAULT_MAX_HTTP_HEADER_BYTES, DEFAULT_MAX_HTTP_RESPONSE_BYTES, GuardError,
+    HelicalPhaseT2 as GuardHelicalPhase, HttpSecurityConfig, HttpServerConfig, HttpUpstreamConfig,
+    McpLockfile, MorseSpendGateConfig, ProtocolEra, ReferenceMonitorConfig, ReferenceMonitorProxy,
+    ResolvedAuthContext, ReverseCallPolicy, SchemaLimits, SessionBudgetPolicy, SessionLeaseLedger,
+    StaticAuthContextProvider, ToolAnnotations, ToolDescriptor, UpstreamBackend,
+    UpstreamHttpClient, UpstreamStdioClient, UpstreamStdioConfig, bind_mcp_http_listener,
+    serve_mcp_http, validate_json_schema_definition,
 };
 use mesh_iroh::app_policy::symcc_refinement::{
     RefinementVerdict, cvc5_available, verify_monotonic_refinement,
@@ -367,12 +373,12 @@ fn verify_dmr1_with_optional_cli(journal_path: &std::path::Path, expected_record
 }
 
 #[tokio::test]
-async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journal() {
+async fn all_13_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journal() {
     let cedar_src = std::fs::read_to_string(policy_path()).expect("read triad_mcp_suite.cedar");
     let committed_lock = McpLockfile::load_from_path(&lockfile_path()).expect("load mcp-lock.json");
 
     let server = Arc::new(AegisMcpServer::new(AEGIS_DEFAULT_SERVER_ID));
-    assert_eq!(server.descriptors().len(), 12);
+    assert_eq!(server.descriptors().len(), 13);
     for (idx, desc) in server.descriptors().iter().enumerate() {
         assert_eq!(desc.name, TOOL_NAMES[idx]);
         desc.validate().expect("valid tool descriptor");
@@ -396,7 +402,7 @@ async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journa
     upstreams.insert(AEGIS_DEFAULT_SERVER_ID.to_owned(), counting.clone());
 
     let tmp = TempDir::new().expect("tempdir");
-    let journal_path = tmp.path().join("all_12_tools.dmr1");
+    let journal_path = tmp.path().join("all_13_tools.dmr1");
     let ledger = Arc::new(SessionLeaseLedger::new(SessionBudgetPolicy::default()));
     let journal = Arc::new(CausalReceiptJournal::open(&journal_path).expect("open dmr1"));
 
@@ -417,7 +423,7 @@ async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journa
     .expect("construct monitor");
     let rec = proxy.reconcile_all().await.expect("reconcile");
     assert_eq!(rec.len(), 1);
-    assert_eq!(rec[0].verified.len(), 12);
+    assert_eq!(rec[0].verified.len(), 13);
     assert_eq!(rec[0].quarantined.len(), 0);
 
     let mut v16 = vec![0.0; 16];
@@ -440,6 +446,25 @@ async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journa
     for i in 0..6 {
         c_base[i * 6 + i] = 10.0 + i as f64;
     }
+
+    let helical_u_plus = [
+        120_000i32, -80_000, 50_000, -30_000, 20_000, -10_000, 5_000, -1,
+    ];
+    let helical_u_minus = [
+        -90_000i32, 70_000, -60_000, 40_000, -25_000, 15_000, -8_000, -1,
+    ];
+    let mut expected_cell = BridgeChiralCell {
+        u_plus: helical_u_plus,
+        u_minus: helical_u_minus,
+    };
+    let expected_l2_before = expected_cell.l2_energy_u128();
+    let mut expected_phase = BridgeHelicalPhase::new(16_384, 0);
+    for _ in 0..4 {
+        let p = expected_phase.pitch_q12();
+        expected_cell.step(32, 100_000, p);
+        expected_phase.advance(1_024, 512);
+    }
+    let expected_l2_after = expected_cell.l2_energy_u128();
 
     let calls: Vec<(&str, Value)> = vec![
         (
@@ -525,6 +550,20 @@ async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journa
         ),
         ("aegis_verify_formal_invariants", json!({ "scope": "all" })),
         ("aegis_arena_telemetry", json!({})),
+        (
+            "triad_helical_dyadic_step",
+            json!({
+                "uPlus": helical_u_plus,
+                "uMinus": helical_u_minus,
+                "nuBaseQ12": 32,
+                "besovCap": 100_000,
+                "thetaTor": 16_384,
+                "thetaPol": 0,
+                "pStep": 1_024,
+                "qStep": 512,
+                "steps": 4
+            }),
+        ),
     ];
 
     for (idx, (tool, arguments)) in calls.iter().enumerate() {
@@ -594,20 +633,40 @@ async fn all_12_tools_pinned_and_callable_via_reference_monitor_with_dmr1_journa
             }
             "aegis_verify_formal_invariants" => {
                 assert_eq!(sc["allPassed"], true);
-                assert_eq!(sc["passedCount"], 7);
+                assert_eq!(sc["passedCount"], 8);
+                assert_eq!(sc["checks"]["chiral_dyadic_l2_and_besov_decay"], true);
             }
             "aegis_arena_telemetry" => {
+                assert_eq!(sc["toolCount"], 13);
                 assert_eq!(sc["arenaTelemetry"]["triad_arena_bytes"], 894_912);
                 assert_eq!(sc["arenaTelemetry"]["tracker_arena_bytes"], 677_952);
                 assert_eq!(sc["arenaTelemetry"]["lob_arena_bytes"], 254_720);
                 assert_eq!(sc["arenaTelemetry"]["all_64b_aligned"], true);
             }
+            "triad_helical_dyadic_step" => {
+                assert_eq!(sc["uPlus"], json!(expected_cell.u_plus));
+                assert_eq!(sc["uMinus"], json!(expected_cell.u_minus));
+                assert_eq!(sc["besovPeakNorm0"], expected_cell.besov_peak_norm(0));
+                assert_eq!(sc["besovPeakNorm1"], expected_cell.besov_peak_norm(1));
+                assert_eq!(sc["l2EnergyBefore"], expected_l2_before.to_string());
+                assert_eq!(sc["l2EnergyAfter"], expected_l2_after.to_string());
+                assert_eq!(sc["l2NonIncreasing"], true);
+                assert_eq!(sc["chiralityIndexQ16"], expected_cell.chirality_index_q16());
+                assert_eq!(sc["homochiralNorm"], expected_cell.homochiral_norm());
+                assert_eq!(sc["heterochiralNorm"], expected_cell.heterochiral_norm());
+                assert_eq!(sc["finalThetaTor"], expected_phase.theta_tor);
+                assert_eq!(sc["finalThetaPol"], expected_phase.theta_pol);
+                assert_eq!(sc["finalPitchQ12"], expected_phase.pitch_q12());
+                assert_eq!(sc["stepsExecuted"], 4);
+                assert_eq!(sc["cellSizeBytes"], 64);
+                assert_eq!(sc["cellAlignBytes"], 64);
+            }
             _ => unreachable!(),
         }
     }
 
-    assert_eq!(counting.calls(), 12);
-    verify_dmr1_with_optional_cli(&journal_path, 12);
+    assert_eq!(counting.calls(), 13);
+    verify_dmr1_with_optional_cli(&journal_path, 13);
     proxy.shutdown_all().await.expect("shutdown");
 }
 
@@ -653,7 +712,7 @@ async fn invariant_i1_descriptor_tampering_quarantined_fail_closed() {
     .expect("construct monitor");
     let rec = proxy.reconcile_all().await.expect("reconcile");
     assert_eq!(rec.len(), 1);
-    assert_eq!(rec[0].verified.len(), 11);
+    assert_eq!(rec[0].verified.len(), 12);
     assert_eq!(rec[0].quarantined.len(), 1);
 
     let resp = proxy
@@ -1087,14 +1146,28 @@ async fn invariant_i7_cyclic_thrash_3_cycle_blocked_and_morse_spend_spike_deferr
 #[tokio::test]
 async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
     let server = Arc::new(AegisMcpServer::new(AEGIS_DEFAULT_SERVER_ID));
+    let cedar_src = std::fs::read_to_string(policy_path()).expect("read cedar");
+    let committed_lock = McpLockfile::load_from_path(&lockfile_path()).expect("load mcp-lock.json");
 
-    // --- Part A: MCP 2025-11-25 stdio JSON-RPC ---
+    let helical_args = json!({
+        "uPlus": [95_000, -40_000, 32_000, -16_000, 8_000, -4_000, 2_000, -1],
+        "uMinus": [-75_000, 55_000, -24_000, 12_000, -6_000, 3_000, -1_500, -1],
+        "nuBaseQ12": 48,
+        "besovCap": 80_000,
+        "thetaTor": 12_288,
+        "thetaPol": 4_096,
+        "pStep": 2_048,
+        "qStep": 1_024,
+        "steps": 6
+    });
+
+    // --- Part A1: MCP 2025-11-25 raw stdio JSON-RPC (`serve_io`) ---
     let mut a = vec![0i64; 32];
     let mut b = vec![0i64; 32];
     a[0] = 256;
     b[0] = 512;
     let input_ndjson = format!(
-        "{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n",
         json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -1108,6 +1181,12 @@ async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
             "id": 3,
             "method": "tools/call",
             "params": { "name": "triad_pathion_q88_mul", "arguments": { "a": a, "b": b } }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "triad_helical_dyadic_step", "arguments": helical_args }
         })
     );
     let mut out_buf: Vec<u8> = Vec::new();
@@ -1120,16 +1199,87 @@ async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("json line"))
         .collect();
-    assert_eq!(out_lines.len(), 3, "notification emits no response line");
+    assert_eq!(out_lines.len(), 4, "notification emits no response line");
     assert_eq!(out_lines[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(
         out_lines[1]["result"]["tools"].as_array().unwrap().len(),
-        12
+        13
     );
     assert_eq!(
         out_lines[2]["result"]["structuredContent"]["product"][0],
         512
     );
+    let raw_stdio_helical_sc = out_lines[3]["result"]["structuredContent"].clone();
+    assert_eq!(raw_stdio_helical_sc["l2NonIncreasing"], true);
+    assert_eq!(raw_stdio_helical_sc["stepsExecuted"], 6);
+    assert_eq!(raw_stdio_helical_sc["cellSizeBytes"], 64);
+    assert_eq!(raw_stdio_helical_sc["cellAlignBytes"], 64);
+
+    // --- Part A2: MCP 2025-11-25 stdio child process mediated by ReferenceMonitorProxy ---
+    let mut stdio_cfg = UpstreamStdioConfig::new(
+        AEGIS_DEFAULT_SERVER_ID,
+        env!("CARGO_BIN_EXE_aegis-mcp-suite"),
+    );
+    stdio_cfg.preferred_era = Some(ProtocolEra::Stateful2025_11_25);
+    let upstream_stdio = Arc::new(
+        UpstreamStdioClient::spawn(stdio_cfg)
+            .await
+            .expect("spawn 2025-11-25 stdio upstream"),
+    );
+    assert_eq!(
+        upstream_stdio.protocol_era(),
+        ProtocolEra::Stateful2025_11_25
+    );
+
+    let tmp = TempDir::new().expect("tempdir");
+    let stdio_env = TestGuardEnv::new(0x65);
+    let stdio_node = stdio_env.spawn_node(Some(&cedar_src)).await;
+    let mut stdio_upstreams: BTreeMap<String, Arc<dyn UpstreamBackend>> = BTreeMap::new();
+    stdio_upstreams.insert(AEGIS_DEFAULT_SERVER_ID.to_owned(), upstream_stdio);
+
+    let stdio_journal_path = tmp.path().join("stdio_2025_e2e.dmr1");
+    let stdio_ledger = Arc::new(SessionLeaseLedger::new(SessionBudgetPolicy::default()));
+    let stdio_journal = Arc::new(CausalReceiptJournal::open(&stdio_journal_path).expect("dmr1"));
+
+    let stdio_proxy = ReferenceMonitorProxy::new(
+        stdio_node,
+        stdio_upstreams,
+        stdio_ledger,
+        stdio_journal,
+        Some(stdio_env.auth_provider()),
+        ReferenceMonitorConfig {
+            lockfile: Some(committed_lock.clone()),
+            fail_closed_on_unpinned: true,
+            ..ReferenceMonitorConfig::default()
+        },
+    )
+    .expect("construct stdio monitor");
+    let stdio_rec = stdio_proxy.reconcile_all().await.expect("reconcile stdio");
+    assert_eq!(stdio_rec.len(), 1);
+    assert_eq!(stdio_rec[0].verified.len(), 13);
+    assert_eq!(stdio_rec[0].quarantined.len(), 0);
+
+    let stdio_helical_resp = stdio_proxy
+        .handle_jsonrpc_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "triad_helical_dyadic_step",
+                "arguments": helical_args
+            }
+        }))
+        .await
+        .expect("stdio helical call");
+    assert_eq!(stdio_helical_resp["result"]["isError"], false);
+    assert_eq!(stdio_helical_resp["result"]["_meta"]["outcome"], "permit");
+    let stdio_proxy_helical_sc = stdio_helical_resp["result"]["structuredContent"].clone();
+    assert_eq!(stdio_proxy_helical_sc, raw_stdio_helical_sc);
+    verify_dmr1_with_optional_cli(&stdio_journal_path, 1);
+    stdio_proxy
+        .shutdown_all()
+        .await
+        .expect("shutdown stdio proxy");
 
     // --- Part B: MCP 2026-07-28 Streamable HTTP (`server/discover`) via ReferenceMonitorProxy ---
     let http_cfg = HttpServerConfig {
@@ -1164,16 +1314,12 @@ async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
         ProtocolEra::Stateless2026_07_28
     );
 
-    let cedar_src = std::fs::read_to_string(policy_path()).expect("read cedar");
-    let committed_lock = McpLockfile::load_from_path(&lockfile_path()).expect("load mcp-lock.json");
-
     let env = TestGuardEnv::new(0x66);
     let node = env.spawn_node(Some(&cedar_src)).await;
 
     let mut upstreams: BTreeMap<String, Arc<dyn UpstreamBackend>> = BTreeMap::new();
     upstreams.insert(AEGIS_DEFAULT_SERVER_ID.to_owned(), upstream_http);
 
-    let tmp = TempDir::new().expect("tempdir");
     let journal_path = tmp.path().join("http_2026_e2e.dmr1");
     let ledger = Arc::new(SessionLeaseLedger::new(SessionBudgetPolicy::default()));
     let journal = Arc::new(CausalReceiptJournal::open(&journal_path).expect("open dmr1"));
@@ -1195,7 +1341,7 @@ async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
     .expect("construct http monitor");
     let rec = proxy.reconcile_all().await.expect("reconcile http");
     assert_eq!(rec.len(), 1);
-    assert_eq!(rec[0].verified.len(), 12);
+    assert_eq!(rec[0].verified.len(), 13);
     assert_eq!(rec[0].quarantined.len(), 0);
 
     let discover = proxy
@@ -1234,7 +1380,26 @@ async fn dual_era_stdio_2025_11_25_and_streamable_http_2026_07_28_e2e() {
         true
     );
 
-    verify_dmr1_with_optional_cli(&journal_path, 1);
+    let http_helical_resp = proxy
+        .handle_jsonrpc_value(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "triad_helical_dyadic_step",
+                "arguments": helical_args
+            }
+        }))
+        .await
+        .expect("http helical call");
+    assert_eq!(http_helical_resp["result"]["isError"], false);
+    assert_eq!(http_helical_resp["result"]["_meta"]["outcome"], "permit");
+    assert_eq!(
+        http_helical_resp["result"]["structuredContent"], stdio_proxy_helical_sc,
+        "triad_helical_dyadic_step output must be bit-identical across 2025-11-25 stdio and 2026-07-28 HTTP"
+    );
+
+    verify_dmr1_with_optional_cli(&journal_path, 2);
     proxy.shutdown_all().await.expect("shutdown http proxy");
     server_task.abort();
 }
@@ -1244,7 +1409,7 @@ fn cedar_symcc_monotonic_refinement_via_cvc5() {
     let parent_src = std::fs::read_to_string(policy_path()).expect("read triad_mcp_suite.cedar");
     let parent = AppCedarEngine::from_cedar_str(&parent_src).expect("valid parent policy");
 
-    // Tightened child: permits ONLY the 6 Triad math tools (strict subset of parent)
+    // Tightened child: permits ONLY the 7 Triad math tools (strict subset of parent)
     let child_narrow_src = r#"
 @id("permit-pinned-triad-math-only")
 permit (
@@ -1265,7 +1430,8 @@ when {
         context.toolName == "triad_kelvin_mandel_so6" ||
         context.toolName == "triad_moreau_contact_se2" ||
         context.toolName == "triad_morse_gate_1d" ||
-        context.toolName == "triad_pathion_q88_mul"
+        context.toolName == "triad_pathion_q88_mul" ||
+        context.toolName == "triad_helical_dyadic_step"
     )
 };
 "#;
@@ -1281,7 +1447,7 @@ permit (
     resource is DaemonApp::Tool
 )
 when {
-    context.toolName == "triad_so_skew_step"
+    context.toolName == "triad_helical_dyadic_step"
 };
 "#;
     let child_broad = AppCedarEngine::from_cedar_str(child_broad_src).expect("valid broad child");
@@ -1308,4 +1474,254 @@ when {
     } else {
         assert_eq!(narrow_verdict, RefinementVerdict::SolverUnavailable);
     }
+}
+
+/// Deterministic SplitMix64 PRNG for cross-repo differential kernel verification.
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn assert_chiral_cells_identical(label: &str, bridge: &BridgeChiralCell, guard: &GuardChiralCell) {
+    assert_eq!(
+        bridge.u_plus, guard.u_plus,
+        "{label}: u_plus divergence between aegis_triad_bridge and mesh_guard"
+    );
+    assert_eq!(
+        bridge.u_minus, guard.u_minus,
+        "{label}: u_minus divergence between aegis_triad_bridge and mesh_guard"
+    );
+    for s in 0..=3u32 {
+        assert_eq!(
+            bridge.besov_peak_norm(s),
+            guard.besov_peak_norm(s),
+            "{label}: besov_peak_norm({s}) divergence"
+        );
+    }
+    assert_eq!(
+        bridge.homochiral_norm(),
+        guard.homochiral_norm(0, 8),
+        "{label}: homochiral_norm divergence"
+    );
+    assert_eq!(
+        bridge.heterochiral_norm(),
+        guard.heterochiral_norm(0, 8),
+        "{label}: heterochiral_norm divergence"
+    );
+    assert_eq!(
+        bridge.l2_energy_u128(),
+        guard.l2_energy_u128(),
+        "{label}: l2_energy_u128 divergence"
+    );
+    assert_eq!(
+        i64::from(bridge.chirality_index_q16()),
+        guard.chirality_index_q16(),
+        "{label}: chirality_index_q16 divergence"
+    );
+}
+
+#[test]
+fn cross_repo_chiral_dyadic_kernel_differential_parity() {
+    assert_eq!(
+        core::mem::size_of::<BridgeChiralCell>(),
+        core::mem::size_of::<GuardChiralCell>()
+    );
+    assert_eq!(
+        core::mem::align_of::<BridgeChiralCell>(),
+        core::mem::align_of::<GuardChiralCell>()
+    );
+    assert_eq!(core::mem::size_of::<BridgeChiralCell>(), 64);
+    assert_eq!(core::mem::align_of::<BridgeChiralCell>(), 64);
+
+    // 1. Exhaustive corner inputs for Cayley SO(2) rotor (8 corners x 11 rates = 88 checks)
+    let corner_pairs = [
+        (0i32, i32::MIN),
+        (i32::MIN, 0),
+        (i32::MIN, i32::MIN),
+        (i32::MIN, i32::MAX),
+        (i32::MAX, i32::MAX),
+        (i32::MAX, i32::MIN),
+        (i32::MAX, 0),
+        (0, i32::MAX),
+    ];
+    let rates = [
+        -4096i32,
+        -2048,
+        -1697,
+        -1,
+        0,
+        1,
+        1697,
+        2048,
+        4096,
+        i32::MIN,
+        i32::MAX,
+    ];
+    for &(x, y) in &corner_pairs {
+        let e_before = (x as i128) * (x as i128) + (y as i128) * (y as i128);
+        for &w in &rates {
+            let b_rot = BridgeChiralCell::cayley_so2_q12(x, y, w);
+            let g_rot = GuardChiralCell::cayley_so2_q12(x, y, w);
+            assert_eq!(
+                b_rot, g_rot,
+                "cayley_so2_q12 parity mismatch on ({x}, {y}, {w})"
+            );
+            let e_after =
+                (b_rot.0 as i128) * (b_rot.0 as i128) + (b_rot.1 as i128) * (b_rot.1 as i128);
+            assert!(
+                e_after <= e_before,
+                "L2 grew on corner ({x}, {y}, {w}): {e_after} > {e_before}"
+            );
+        }
+    }
+
+    // 2. Corner full-cell steps (all i32::MIN, all i32::MAX, alternating (0, i32::MIN))
+    let corner_cells = [
+        ([0i32; 8], [i32::MIN; 8]),
+        ([i32::MIN; 8], [i32::MIN; 8]),
+        ([i32::MAX; 8], [i32::MAX; 8]),
+        (
+            [0, i32::MIN, i32::MAX, -1, i32::MIN, 0, i32::MAX, -1],
+            [i32::MIN, 0, -1, i32::MAX, i32::MAX, i32::MIN, 0, -1],
+        ),
+    ];
+    for (idx, &(up, um)) in corner_cells.iter().enumerate() {
+        let mut b_cell = BridgeChiralCell {
+            u_plus: up,
+            u_minus: um,
+        };
+        let mut g_cell = GuardChiralCell {
+            u_plus: up,
+            u_minus: um,
+        };
+        for step_idx in 0..4 {
+            let e_before = b_cell.l2_energy_u128();
+            let pitch = (step_idx as u16) * 1024;
+            b_cell.step(16, 500_000, pitch);
+            g_cell.step(16, 500_000, pitch);
+            assert_chiral_cells_identical(
+                &format!("corner_cell[{idx}]_step[{step_idx}]"),
+                &b_cell,
+                &g_cell,
+            );
+            assert!(b_cell.l2_energy_u128() <= e_before);
+        }
+    }
+
+    // 3. Negative viscous decay (eliminates two's-complement -1 floor stall)
+    let mut b_neg = BridgeChiralCell {
+        u_plus: [-1; 8],
+        u_minus: [-1; 8],
+    };
+    let mut g_neg = GuardChiralCell {
+        u_plus: [-1; 8],
+        u_minus: [-1; 8],
+    };
+    b_neg.viscous_damp(1);
+    g_neg.viscous_damp(1);
+    assert_chiral_cells_identical("neg_all_minus_one_nu1", &b_neg, &g_neg);
+    assert_eq!(b_neg, BridgeChiralCell::ZERO);
+    assert_eq!(g_neg, GuardChiralCell::ZERO);
+
+    for &nu in &[0u16, 1, 17, 256, 2048, 4095, 4096, u16::MAX] {
+        let up = [-1, -4095, -4096, -4097, i32::MIN, -7, 4095, i32::MAX];
+        let um = [i32::MIN, -1, -2, -8191, -8192, -8193, -3, i32::MAX];
+        let mut bc = BridgeChiralCell {
+            u_plus: up,
+            u_minus: um,
+        };
+        let mut gc = GuardChiralCell {
+            u_plus: up,
+            u_minus: um,
+        };
+        bc.viscous_damp(nu);
+        gc.viscous_damp(nu);
+        assert_chiral_cells_identical(&format!("viscous_damp_nu_{nu}"), &bc, &gc);
+    }
+
+    // 4. HelicalPhaseT2::pitch_q12 differential parity
+    let mut b_phase = BridgeHelicalPhase::ZERO;
+    let mut g_phase = GuardHelicalPhase::ZERO;
+    for idx in 0..1_024u32 {
+        assert_eq!(
+            b_phase.pitch_q12(),
+            g_phase.pitch_q12(),
+            "HelicalPhaseT2::pitch_q12 divergence at step {idx}"
+        );
+        b_phase.advance(373, 197);
+        g_phase.step_winding(373, 197);
+        assert_eq!(b_phase.theta_tor, g_phase.theta_tor);
+        assert_eq!(b_phase.theta_pol, g_phase.theta_pol);
+    }
+
+    // 5. 500 pseudo-random multi-step runs with 100% bit-for-bit equality
+    let mut rng: u64 = 0xAE61_57A1_D00D_F00D;
+    let mut total_steps_checked = 0usize;
+    for run in 0..500usize {
+        let mut u_plus = [0i32; 8];
+        let mut u_minus = [0i32; 8];
+        let scale_mode = run % 4;
+        for lane in 0..8 {
+            let r1 = splitmix64_next(&mut rng);
+            let r2 = splitmix64_next(&mut rng);
+            u_plus[lane] = match scale_mode {
+                0 => (r1 as i32) >> 12,
+                1 => (r1 as i32) >> 4,
+                2 => r1 as i32,
+                _ => {
+                    if (r1 & 1) == 0 {
+                        i32::MIN
+                    } else {
+                        -((r1 & 0xFF) as i32)
+                    }
+                }
+            };
+            u_minus[lane] = match scale_mode {
+                0 => (r2 as i32) >> 12,
+                1 => (r2 as i32) >> 4,
+                2 => r2 as i32,
+                _ => {
+                    if (r2 & 1) == 0 {
+                        i32::MAX
+                    } else {
+                        -((r2 & 0xFF) as i32)
+                    }
+                }
+            };
+        }
+
+        let mut b_cell = BridgeChiralCell { u_plus, u_minus };
+        let mut g_cell = GuardChiralCell { u_plus, u_minus };
+        let r_params = splitmix64_next(&mut rng);
+        let nu_base_q12 = ((r_params & 0x1FFF) as u16).min(4500);
+        let besov_cap = splitmix64_next(&mut rng) & 0x0FFF_FFFF;
+        let steps = ((r_params >> 16) as usize % 8) + 1;
+        let mut bp = BridgeHelicalPhase::new((r_params >> 24) as u16, (r_params >> 40) as u16);
+        let mut gp = GuardHelicalPhase::new((r_params >> 24) as u16, (r_params >> 40) as u16);
+        let p_step = ((r_params >> 48) as u16) | 1;
+        let q_step = (splitmix64_next(&mut rng) as u16) | 1;
+
+        for s in 0..steps {
+            let e_before = b_cell.l2_energy_u128();
+            let b_pitch = bp.pitch_q12();
+            let g_pitch = gp.pitch_q12();
+            assert_eq!(b_pitch, g_pitch, "run {run} step {s} pitch mismatch");
+
+            b_cell.step(nu_base_q12, besov_cap, b_pitch);
+            g_cell.step(nu_base_q12, besov_cap, g_pitch);
+            assert_chiral_cells_identical(&format!("prng_run_{run}_step_{s}"), &b_cell, &g_cell);
+            assert!(
+                b_cell.l2_energy_u128() <= e_before,
+                "run {run} step {s}: L2 energy increased"
+            );
+
+            bp.advance(p_step, q_step);
+            gp.step_winding(p_step, q_step);
+            total_steps_checked += 1;
+        }
+    }
+    assert!(total_steps_checked >= 500);
 }

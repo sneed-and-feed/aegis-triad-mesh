@@ -8,24 +8,31 @@ pub mod gnc_guard;
 pub mod lora_radio;
 pub mod oracle_provider;
 
-pub use eval::{EvalArtifacts, MultiSeedEvalReport, SeedEvalRecord, run_multiseed_evaluation};
+pub use eval::{
+    EvalArtifacts, HelicalTriadEvalArtifacts, HelicalTriadEvalReport, HelicalTriadSeedRecord,
+    MultiSeedEvalReport, SeedEvalRecord, run_helical_triad_evaluation, run_multiseed_evaluation,
+};
 pub use gnc_guard::{
-    GuardedGncRunSummary, MidFlightAbortSummary, MorseUwbRocPoint, ScriptedUwbRangingSensor,
-    TrajectorySample, evaluate_morse_uwb_roc, load_stylo_swarm_policy,
-    run_guarded_6dof_gnc_docking, workspace_policy_path,
+    GuardedGncRunSummary, HelicalChatterGncSummary, MidFlightAbortSummary, MorseUwbRocPoint,
+    ScriptedUwbRangingSensor, TrajectorySample, evaluate_morse_uwb_roc, load_stylo_swarm_policy,
+    run_guarded_6dof_gnc_docking, run_helical_chatter_bounded_gnc_check, workspace_policy_path,
 };
 pub use lora_radio::{
-    LiveOffGridLoraSession, LoraTransmissionRecord, OffGridLoraLoopReport, OffGridRadioPeer,
-    OffGridSwarmTrustSetup, SWARM_ACTUATOR_DID, SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID,
-    SWARM_OBSERVER_DIDS, SWARM_ROOT_DID, build_offgrid_trust_setup, derive_deterministic_seed,
-    derive_ratchet_salt_16, run_offgrid_lora237_exchange,
+    HelicalLora237ContentionReport, LiveOffGridLoraSession, LoraTransmissionRecord,
+    OffGridLoraLoopReport, OffGridRadioPeer, OffGridSwarmTrustSetup, SWARM_ACTUATOR_DID,
+    SWARM_BASE_EPOCH_TS, SWARM_CHASER_DID, SWARM_OBSERVER_DIDS, SWARM_ROOT_DID,
+    build_offgrid_trust_setup, derive_deterministic_seed, derive_ratchet_salt_16,
+    run_helical_lora237_contention_eval, run_offgrid_lora237_exchange,
 };
 pub use oracle_provider::{
-    ETA_NONLOCAL_G_ACT_THRESHOLD_Q14, FEED_ACTIVE_COUNT, FEED_DECOY_COUNT, FEED_ETA_NONLOCAL_Q14,
-    FEED_LOS_AZ_URAD, FEED_LOS_EL_URAD, FEED_TRACK_DIGEST, FOCAL_PLANE_DT_S, FOCAL_PLANE_H,
-    FOCAL_PLANE_W, GroundTruthTarget, MultiGimbalQuorumBundle, ObserverTrackingSummary,
-    SOLAR_GLINT_OFFSET_PX, StyloSwarmObservationProvider, SwarmScenarioKind, SyntheticFocalFrame,
+    CHIRAL_CORKSCREW_THRESHOLD_Q16, ChiralCorkscrewSeparator, ChiralTrackClass, ChiralTrackVerdict,
+    ETA_NONLOCAL_G_ACT_THRESHOLD_Q14, FEED_ACTIVE_COUNT, FEED_BESOV_PEAK_Q16, FEED_CHIRALITY_Q16,
+    FEED_DECOY_COUNT, FEED_ETA_NONLOCAL_Q14, FEED_LOS_AZ_URAD, FEED_LOS_EL_URAD, FEED_TRACK_DIGEST,
+    FOCAL_PLANE_DT_S, FOCAL_PLANE_H, FOCAL_PLANE_W, GroundTruthTarget, MultiGimbalQuorumBundle,
+    ObserverTrackingSummary, SOLAR_GLINT_OFFSET_PX, Scenario05SeparationReport,
+    StyloSwarmObservationProvider, SwarmScenarioKind, SyntheticFocalFrame,
     generate_scenario_frames, hex_encode, pixel_to_los_urad, run_multi_gimbal_quorum,
+    run_scenario05_helical_corkscrew_eval,
 };
 
 pub const SWARM_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -463,5 +470,157 @@ when {
             let bytes_b = std::fs::read(dir_b.join(name)).expect("read b");
             assert_eq!(bytes_a, bytes_b, "artifact {name} must be byte-identical");
         }
+    }
+
+    #[test]
+    fn scenario05_helical_corkscrew_separator_distinguishes_g_act_from_decoys() {
+        for seed in [42u64, 43, 44] {
+            let rep = run_scenario05_helical_corkscrew_eval(seed, 96).expect("scenario05 eval");
+            assert_eq!(rep.active_ground_truth_count, 2);
+            assert_eq!(rep.decoy_ground_truth_count, 4);
+            assert_eq!(
+                rep.active_true_positives, 2,
+                "seed={seed}: expected both active maneuvering G_act vehicles classified: {:?}",
+                rep
+            );
+            assert_eq!(
+                rep.decoy_true_negatives, 4,
+                "seed={seed}: expected all 4 rational-pitch corkscrew decoys classified: {:?}",
+                rep
+            );
+            assert_eq!(rep.decoy_false_positives, 0);
+            assert_eq!(rep.active_false_negatives, 0);
+            assert!((rep.separation_accuracy - 1.0).abs() < 1.0e-12);
+            assert!(
+                rep.active_min_chirality_q16 >= CHIRAL_CORKSCREW_THRESHOLD_Q16,
+                "active min chirality must be strongly positive homochiral: {}",
+                rep.active_min_chirality_q16
+            );
+            assert!(
+                rep.decoy_max_chirality_q16 <= -CHIRAL_CORKSCREW_THRESHOLD_Q16,
+                "decoy max chirality must be strongly negative heterochiral: {}",
+                rep.decoy_max_chirality_q16
+            );
+            assert!(
+                rep.chirality_margin_q16 >= 2 * CHIRAL_CORKSCREW_THRESHOLD_Q16,
+                "chirality separation margin too small: {}",
+                rep.chirality_margin_q16
+            );
+            assert!(rep.decoy_max_besov_b1_peak_q16 > rep.active_max_besov_peak_q16);
+        }
+
+        // Verify Scenario 05 chiral feeds on StyloSwarmObservationProvider
+        let provider =
+            StyloSwarmObservationProvider::new(101, SwarmScenarioKind::Scenario05HelicalCorkscrew);
+        let frames = generate_scenario_frames(
+            SwarmScenarioKind::Scenario05HelicalCorkscrew,
+            42,
+            96,
+            (0.0, 0.0),
+            false,
+        );
+        for f in &frames {
+            provider.ingest_frame(f).expect("ingest s05 frame");
+        }
+        assert!(matches!(
+            provider.observe(FEED_BESOV_PEAK_Q16, 1).expect("besov feed"),
+            ObservationValue::ScaledInt(v) if v > 0
+        ));
+        assert!(matches!(
+            provider.observe(FEED_CHIRALITY_Q16, 1).expect("chirality feed"),
+            ObservationValue::ScaledInt(v) if v >= i64::from(CHIRAL_CORKSCREW_THRESHOLD_Q16)
+        ));
+    }
+
+    #[test]
+    fn moreau_terminal_chatter_besov_damping_reduces_chatter_and_docks_safely() {
+        for seed in [42u64, 43, 44] {
+            let res = run_helical_chatter_bounded_gnc_check(seed).expect("chatter bounded gnc");
+            assert!(
+                res.damped_intercept_success,
+                "seed={seed}: damped docking must reach <= 0.05 m: {:?}",
+                res
+            );
+            assert!(res.damped_final_miss_distance_m <= 0.05);
+            assert!(res.zero_keepout_penetration_verified);
+            assert!(res.damped_moreau_min_delta_v_n >= -1.0e-5);
+            assert!(
+                res.damped_terminal_chatter_energy_n2 < res.baseline_terminal_chatter_energy_n2,
+                "seed={seed}: Besov damping must reduce terminal chatter energy: {:?}",
+                res
+            );
+            assert!(
+                res.chatter_energy_reduction_pct > 25.0,
+                "seed={seed}: expected substantial chatter reduction, got {:.2}%",
+                res.chatter_energy_reduction_pct
+            );
+            assert!(res.besov_damping_activations > 0);
+            assert!(res.peak_chatter_besov_b1_q16 > 0);
+            assert!(res.damped_final_quat_norm_residual < 1.0e-12);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_lora237_chiral_contention_preempts_saturated_bulk_over_toroidal_chords() {
+        let rep = run_helical_lora237_contention_eval(42)
+            .await
+            .expect("lora237 contention eval");
+        assert_eq!(rep.topology_nodes, 5);
+        assert_eq!(rep.topology_chord_q, 2);
+        assert_eq!(rep.topology_coprime_gcd, 1);
+        assert_eq!(rep.quic_endpoints_instantiated, 0);
+        assert!(rep.zero_quic_verified);
+        assert!(rep.besov_norm_at_saturation > rep.duty_cycle_besov_collar);
+        assert!(rep.bulk_paced_before_revocation);
+        assert_eq!(rep.revocation_payload_bytes, 256);
+        assert_eq!(rep.revocation_fragments_on_lora237, 2);
+        assert!(rep.revocation_preempted_under_saturation);
+        assert!(rep.revocation_besov_norm_at_dispatch > rep.duty_cycle_besov_collar);
+        assert!(rep.revocation_routed_via_toroidal_chord);
+        assert_eq!(
+            rep.bulk_still_queued_after_revocation,
+            rep.bulk_frames_enqueued
+        );
+        assert!(rep.revocation_applied_on_actuator);
+        assert!(rep.revocation_applied_on_toroidal_peer);
+        assert!(rep.i5_revocation_enforced);
+        assert!(rep.airtime_ticks_until_bulk_resumes > 0);
+        assert!(rep.besov_norm_after_decay <= rep.duty_cycle_besov_collar);
+        assert!(rep.bulk_resumed_over_poloidal_link);
+        assert!(rep.bulk_delivered_on_poloidal_peer);
+        assert_eq!(rep.bulk_fragments_per_640b, 3);
+        assert!(rep.tx_wire_bytes_measured > 0);
+        assert!(rep.rx_wire_bytes_measured > 0);
+    }
+
+    #[tokio::test]
+    async fn helical_triad_evaluation_produces_byte_identical_replay() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_a = tmp.path().join("hel_a");
+        let dir_b = tmp.path().join("hel_b");
+
+        let a = run_helical_triad_evaluation(42, 2, &dir_a)
+            .await
+            .expect("helical run_a");
+        let b = run_helical_triad_evaluation(42, 2, &dir_b)
+            .await
+            .expect("helical run_b");
+
+        assert_eq!(a.report, b.report);
+        assert_eq!(a.report.quic_endpoints_instantiated_total, 0);
+        assert!((a.report.min_corkscrew_separation_accuracy - 1.0).abs() < 1.0e-12);
+        assert_eq!(a.report.total_decoy_false_positives, 0);
+        assert!(a.report.all_damped_intercepts_succeeded);
+        assert!(a.report.max_damped_miss_distance_m <= 0.05);
+        assert!(a.report.all_zero_keepout_penetration_verified);
+        assert!(a.report.all_lora_revocations_preempted_under_saturation);
+        assert!(a.report.all_i5_revocations_enforced);
+
+        let bytes_a = std::fs::read(&a.summary_path).expect("read hel_a");
+        let bytes_b = std::fs::read(&b.summary_path).expect("read hel_b");
+        assert_eq!(
+            bytes_a, bytes_b,
+            "helical_triad_summary.json must be byte-identical"
+        );
     }
 }

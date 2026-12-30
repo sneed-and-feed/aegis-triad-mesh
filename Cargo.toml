@@ -17,13 +17,13 @@ license = "CC0-1.0"
 aegis-triad-bridge = { path = "crates/aegis-triad-bridge" }
 
 # daemon-mesh-verify protocol, oracle, radio, and guardrail crates
-sim-core = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
-sim-policy = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
-mesh-codec = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
-mesh-iroh = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1", features = ["symcc"] }
-mesh-oracle = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
-mesh-guard = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
-mesh-radio = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "c7a5e8b9ff8e66992f062ff7721360ca29dd16b1" }
+sim-core = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
+sim-policy = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
+mesh-codec = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
+mesh-iroh = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889", features = ["symcc"] }
+mesh-oracle = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
+mesh-guard = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
+mesh-radio = { git = "https://github.com/sneed-and-feed/daemon-mesh-verify.git", rev = "cee05012575c23523668dbd803c2f06d8c153889" }
 
 # Triad bare-metal kernels (linked with std feature into host workspace)
 triad_core_rs = { git = "https://github.com/sneed-and-feed/triad-core.git", rev = "8379e6d788ee838b66e092fa97cc7de24b94e164", features = ["std"] }

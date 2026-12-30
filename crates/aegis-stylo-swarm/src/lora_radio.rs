@@ -38,10 +38,14 @@ use mesh_iroh::rotation::KeyRotationLedger;
 use mesh_iroh::wire::{InvokeMeta, WireFrame};
 use mesh_iroh::witness::VirtualClock;
 use mesh_iroh::{AppPolicyContext, CELL_WARM_BYTES, PqEnforcementPolicy, SessionBinding};
-use mesh_oracle::OracleQuorumReport;
+use mesh_oracle::{
+    ObservationValue, OracleObservationBody, OracleQuorumPolicy, OracleQuorumReport,
+    SignedOracleObservation, aggregate_quorum_report,
+};
 use mesh_radio::{
-    RadioBridgeOutcome, RadioError, RadioMtuProfile, RadioPayloadKind, ReassemblyTable,
-    UdpRadioLink, fragment_payload,
+    ChiralAirtimeShaper, ChiralTrafficLane, HelicalTorusTopology, RadioBridgeOutcome, RadioError,
+    RadioMtuProfile, RadioPayloadKind, ReassemblyTable, ShaperPollOutcome, ShaperRoutingClass,
+    UdpRadioLink, fragment_payload, gcd_usize, select_route_peers,
 };
 use serde::{Deserialize, Serialize};
 use sim_core::{
@@ -1000,4 +1004,409 @@ pub async fn run_offgrid_lora237_exchange(
     let _ = session.transmit_emergency_revocation(trust, now_ts).await?;
     let report = session.build_report();
     Ok((report, session.peer_actuator))
+}
+
+/// Deterministic report from the live 5-node `HelicalTorusTopology` + `ChiralAirtimeShaper`
+/// zero-QUIC `MeshtasticLoRa237` contention benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelicalLora237ContentionReport {
+    pub seed: u64,
+    pub profile: String,
+    pub topology_nodes: usize,
+    pub topology_chord_q: usize,
+    pub topology_coprime_gcd: usize,
+    pub sender_did: Did,
+    pub toroidal_chord_dids: [Did; 2],
+    pub poloidal_local_dids: [Did; 2],
+    pub bulk_frames_enqueued: usize,
+    pub bulk_fragments_per_640b: usize,
+    pub duty_cycle_besov_collar: u64,
+    pub besov_norm_at_saturation: u64,
+    pub bulk_paced_before_revocation: bool,
+    pub revocation_payload_bytes: usize,
+    pub revocation_fragments_on_lora237: usize,
+    pub revocation_preempted_under_saturation: bool,
+    pub revocation_besov_norm_at_dispatch: u64,
+    pub revocation_routed_via_toroidal_chord: bool,
+    pub bulk_still_queued_after_revocation: usize,
+    pub revocation_applied_on_actuator: bool,
+    pub revocation_applied_on_toroidal_peer: bool,
+    pub i5_revocation_enforced: bool,
+    pub airtime_ticks_until_bulk_resumes: u64,
+    pub besov_norm_after_decay: u64,
+    pub bulk_resumed_over_poloidal_link: bool,
+    pub bulk_delivered_on_poloidal_peer: bool,
+    pub quic_endpoints_instantiated: usize,
+    pub zero_quic_verified: bool,
+    pub tx_wire_bytes_measured: u64,
+    pub rx_wire_bytes_measured: u64,
+}
+
+/// Runs a live zero-QUIC `MeshtasticLoRa237` chiral airtime contention benchmark over a 5-node
+/// (`N = 5, q = 2, gcd(5, 2) == 1`) `mesh_radio::HelicalTorusTopology` with
+/// `mesh_radio::ChiralAirtimeShaper`:
+/// 1. Saturates the shaper with `640 B` warm capability cells & a signed `OracleQuorumReport`
+///    (driving `besov_airtime_norm > duty_cycle_besov_collar` and confirming bulk pacing),
+/// 2. Injects a real `256 B` `RatchetStrict` `I5` revocation (`RadioPayloadKind::Gossip256`,
+///    exact 2 fragments on LoRa237) and verifies immediate preemption ahead of all queued bulk
+///    traffic over the toroidal chord links (`±q mod N`),
+/// 3. Transmits over live `UdpRadioLink(MeshtasticLoRa237)` sockets with zero QUIC endpoints,
+///    reassembles and enforces the `I5` revocation on the receiving actuator (`SWARM_ACTUATOR_DID`),
+/// 4. Ticks `ChiralAirtimeShaper::tick_airtime` until the Besov duty-cycle collar recovers and
+///    delivers a queued `640 B` bulk frame over the poloidal local ring link (`±1 mod N`).
+pub async fn run_helical_lora237_contention_eval(
+    seed: u64,
+) -> Result<HelicalLora237ContentionReport, RadioError> {
+    let profile = RadioMtuProfile::MeshtasticLoRa237;
+    let now_ts = SWARM_BASE_EPOCH_TS;
+    let trust = build_offgrid_trust_setup(seed, now_ts)?;
+
+    // Build deterministic 5-node HelicalTorusTopology C_5(1, 2) over enrolled mesh DIDs:
+    // sorted ring: [1 (Root), 2 (Chaser), 3 (Actuator), 101 (Obs0), 102 (Obs1)].
+    // From sender_did = 1 (idx 0):
+    // - poloidal neighbors (±1 mod 5): [2 (Chaser), 102 (Obs1)]
+    // - toroidal chord neighbors (±2 mod 5): [3 (Actuator), 101 (Obs0)]
+    let peer_dids: BTreeSet<Did> = [
+        SWARM_ROOT_DID,
+        SWARM_CHASER_DID,
+        SWARM_ACTUATOR_DID,
+        SWARM_OBSERVER_DIDS[0],
+        SWARM_OBSERVER_DIDS[1],
+    ]
+    .into_iter()
+    .collect();
+    let topo = HelicalTorusTopology::with_optimal_chord(&peer_dids)
+        .map_err(|e| RadioError::KissFraming(format!("helical torus topology: {e}")))?;
+    let topology_nodes = topo.len();
+    let topology_chord_q = topo.chord_q();
+    let topology_coprime_gcd = gcd_usize(topology_nodes, topology_chord_q);
+
+    let sender_did = SWARM_ROOT_DID;
+    let toroidal_chord_dids = topo
+        .toroidal_neighbors(sender_did)
+        .ok_or_else(|| RadioError::KissFraming("missing toroidal neighbors".to_owned()))?;
+    let poloidal_local_dids = topo
+        .poloidal_neighbors(sender_did)
+        .ok_or_else(|| RadioError::KissFraming("missing poloidal neighbors".to_owned()))?;
+
+    // Instantiate 5 live zero-QUIC OffGridRadioPeer nodes + loopback UdpRadioLink sockets.
+    let mut peers: BTreeMap<Did, OffGridRadioPeer> = BTreeMap::new();
+    let mut links: BTreeMap<Did, UdpRadioLink> = BTreeMap::new();
+    let mut addrs: BTreeMap<Did, SocketAddr> = BTreeMap::new();
+    for &did in &peer_dids {
+        let peer = OffGridRadioPeer::new(did, &trust, now_ts, profile)?;
+        let link = UdpRadioLink::bind_loopback(profile).await?;
+        let addr = link.local_addr()?;
+        peers.insert(did, peer);
+        links.insert(did, link);
+        addrs.insert(did, addr);
+    }
+
+    // Build real 640 B ClassicBle warm capability cells (exact 3 LoRa237 fragments each)
+    let bundle = CapabilityBundle {
+        chain: vec![trust.delegation.clone()],
+        witnesses: vec![],
+        history_merkle_root: Some(trust.epoch_cid),
+        presence: None,
+    };
+    let compact = CompactCborBundle::from_capability_bundle(&bundle, None, None);
+    let compact_bytes = compact.encode_compact_cbor()?;
+
+    let mut warm_cells = Vec::with_capacity(3);
+    for seq_idx in 0..3u64 {
+        let warm_frame = WireFrame::WarmBundle {
+            meta: InvokeMeta::new(100 + seq_idx, 1, Tier::Low),
+            compact_bundle_bytes: compact_bytes.clone(),
+        };
+        let cell_640 = warm_frame.encode_with_profile(WireProfile::ClassicBle)?;
+        if cell_640.len() != CELL_WARM_BYTES {
+            return Err(RadioError::KissFraming(format!(
+                "expected 640 B warm cell, got {} B",
+                cell_640.len()
+            )));
+        }
+        warm_cells.push(cell_640);
+    }
+
+    // Build a real 3-of-3 signed OracleQuorumReport encoded in DAG-CBOR
+    let qpol = OracleQuorumPolicy {
+        quorum_k: 3,
+        max_age_sec: 30,
+        max_dispersion: 500,
+    };
+    let mut signed_obs = Vec::with_capacity(trust.observer_keypairs.len());
+    for kp in &trust.observer_keypairs {
+        signed_obs.push(SignedOracleObservation::sign(
+            kp,
+            OracleObservationBody {
+                feed_id: "stylo/swarm/eta-nonlocal-q14".to_owned(),
+                round: 1,
+                oracle_did: kp.did(),
+                observed_at: now_ts,
+                value: ObservationValue::ScaledInt(15_200),
+            },
+        )?);
+    }
+    let quorum_outcome = aggregate_quorum_report(
+        "stylo/swarm/eta-nonlocal-q14",
+        1,
+        &signed_obs,
+        &trust.registry,
+        &trust.initial_state,
+        now_ts,
+        &qpol,
+    )?;
+    let oracle_report = quorum_outcome
+        .report
+        .ok_or_else(|| RadioError::KissFraming("failed to aggregate oracle report".to_owned()))?;
+    let oracle_cbor = oracle_report.encode_dag_cbor()?;
+
+    // 1. Saturate ChiralAirtimeShaper with bulk 640 B warm cells + OracleQuorumReport
+    let mut shaper: ChiralAirtimeShaper<(u16, Vec<u8>)> =
+        ChiralAirtimeShaper::with_default_config(profile);
+    let mut bulk_enqueued = 0usize;
+    for (idx, cell) in warm_cells.into_iter().enumerate() {
+        let lane = shaper
+            .enqueue(
+                RadioPayloadKind::AuthCell640,
+                cell.len(),
+                (100 + idx as u16, cell),
+            )
+            .map_err(|e| RadioError::KissFraming(format!("enqueue warm cell: {e}")))?;
+        if lane != ChiralTrafficLane::HeterochiralPoloidal {
+            return Err(RadioError::KissFraming(
+                "expected HeterochiralPoloidal lane for AuthCell640".to_owned(),
+            ));
+        }
+        bulk_enqueued += 1;
+    }
+    let oracle_lane = shaper
+        .enqueue(
+            RadioPayloadKind::OracleReport,
+            oracle_cbor.len(),
+            (110u16, oracle_cbor),
+        )
+        .map_err(|e| RadioError::KissFraming(format!("enqueue oracle report: {e}")))?;
+    if oracle_lane != ChiralTrafficLane::HeterochiralPoloidal {
+        return Err(RadioError::KissFraming(
+            "expected HeterochiralPoloidal lane for OracleReport".to_owned(),
+        ));
+    }
+    bulk_enqueued += 1;
+
+    let duty_cycle_besov_collar = shaper.config().duty_cycle_besov_collar;
+    let besov_norm_at_saturation = shaper.besov_airtime_norm();
+    let bulk_paced_before_revocation = matches!(
+        shaper.poll_outcome(profile),
+        ShaperPollOutcome::Paced { .. }
+    );
+
+    // 2. Inject real 256 B RatchetStrict I5 revocation (RadioPayloadKind::Gossip256)
+    let rev = SignedRevocation::sign(
+        &trust.kp_root,
+        RevocationBody {
+            target_cid: Some(trust.delegation_cid),
+            target_did: None,
+            issuer: SWARM_ROOT_DID,
+            timestamp: now_ts + 1,
+        },
+    )
+    .map_err(|e| RadioError::KissFraming(format!("sign revocation: {e}")))?;
+    let rev_salt = derive_ratchet_salt_16(seed, 500);
+    let rev_bytes = peers
+        .get(&sender_did)
+        .ok_or_else(|| RadioError::KissFraming("missing sender peer".to_owned()))?
+        .seal_ratchet_strict_256(&GossipDelta::RevocationNotice(rev), rev_salt)?;
+    let rev_lane = shaper
+        .enqueue(
+            RadioPayloadKind::Gossip256,
+            rev_bytes.len(),
+            (200u16, rev_bytes.to_vec()),
+        )
+        .map_err(|e| RadioError::KissFraming(format!("enqueue gossip256: {e}")))?;
+    if rev_lane != ChiralTrafficLane::HomochiralToroidal {
+        return Err(RadioError::KissFraming(
+            "expected HomochiralToroidal lane for Gossip256".to_owned(),
+        ));
+    }
+
+    // 3. Immediately poll shaper (0 airtime ticks waited!) -> MUST preempt all queued bulk traffic
+    //    and dispatch over toroidal chord links (±q mod N) despite Besov collar saturation.
+    let (rev_pkt, revocation_preempted_under_saturation) = match shaper.poll_outcome(profile) {
+        ShaperPollOutcome::Dispatched(pkt)
+            if pkt.kind == RadioPayloadKind::Gossip256
+                && pkt.lane == ChiralTrafficLane::HomochiralToroidal
+                && pkt.routing == ShaperRoutingClass::ToroidalChord =>
+        {
+            let under_sat = pkt.besov_airtime_norm > duty_cycle_besov_collar;
+            (pkt, under_sat)
+        }
+        other => {
+            return Err(RadioError::KissFraming(format!(
+                "expected immediate Gossip256 toroidal dispatch under saturation, got {other:?}"
+            )));
+        }
+    };
+    let bulk_still_queued_after_revocation = shaper.heterochiral_len();
+    let revocation_besov_norm_at_dispatch = rev_pkt.besov_airtime_norm;
+    let revocation_fragments_on_lora237 = rev_pkt.fragment_count;
+    let revocation_routed_via_toroidal_chord = rev_pkt.routing == ShaperRoutingClass::ToroidalChord;
+
+    let rev_next_hops = select_route_peers(&topo, sender_did, rev_pkt.lane)
+        .ok_or_else(|| RadioError::KissFraming("select_route_peers toroidal failed".to_owned()))?;
+    let (rev_msg_id, rev_payload) = rev_pkt.item;
+    let sender_link = links
+        .get(&sender_did)
+        .ok_or_else(|| RadioError::KissFraming("missing sender link".to_owned()))?;
+
+    // Transmit live over UdpRadioLink(MeshtasticLoRa237) to BOTH toroidal chord peers & reassemble
+    for target_did in rev_next_hops {
+        let target_addr = *addrs
+            .get(&target_did)
+            .ok_or_else(|| RadioError::KissFraming("missing toroidal peer addr".to_owned()))?;
+        let sent_frags = sender_link
+            .send_payload(target_addr, rev_pkt.kind, rev_msg_id, &rev_payload)
+            .await?;
+        let rx_link = links
+            .get(&target_did)
+            .ok_or_else(|| RadioError::KissFraming("missing toroidal rx link".to_owned()))?;
+        let rx_peer = peers
+            .get(&target_did)
+            .ok_or_else(|| RadioError::KissFraming("missing toroidal rx peer".to_owned()))?;
+        let mut applied_here = false;
+        for _ in 0..sent_frags {
+            if let Some((RadioBridgeOutcome::GossipApplied(_), _)) = timeout(
+                Duration::from_secs(3),
+                rx_peer.recv_and_ingest_one(rx_link, None),
+            )
+            .await
+            .map_err(|_| RadioError::KissFraming("toroidal revocation rx timeout".to_owned()))??
+            {
+                applied_here = true;
+            }
+        }
+        if !applied_here {
+            return Err(RadioError::KissFraming(format!(
+                "revocation failed to reassemble/apply on toroidal peer {target_did}"
+            )));
+        }
+    }
+
+    let revocation_applied_on_actuator = peers.get(&SWARM_ACTUATOR_DID).is_some_and(|p| {
+        p.ctx
+            .revoked_full_cids_snapshot()
+            .contains(&trust.delegation_cid)
+    });
+    let other_toroidal_did = if toroidal_chord_dids[0] == SWARM_ACTUATOR_DID {
+        toroidal_chord_dids[1]
+    } else {
+        toroidal_chord_dids[0]
+    };
+    let revocation_applied_on_toroidal_peer = peers.get(&other_toroidal_did).is_some_and(|p| {
+        p.ctx
+            .revoked_full_cids_snapshot()
+            .contains(&trust.delegation_cid)
+    });
+    let i5_revocation_enforced =
+        revocation_applied_on_actuator && revocation_applied_on_toroidal_peer;
+
+    // 4. Advance airtime damping until Besov norm drops within duty-cycle collar, then verify
+    //    queued 640 B bulk traffic resumes cleanly over poloidal local neighbors (±1 mod N).
+    let mut airtime_ticks_until_bulk_resumes = 0u64;
+    while shaper.besov_airtime_norm() > duty_cycle_besov_collar
+        && airtime_ticks_until_bulk_resumes < 512
+    {
+        shaper.tick_airtime();
+        airtime_ticks_until_bulk_resumes += 1;
+    }
+    let besov_norm_after_decay = shaper.besov_airtime_norm();
+
+    let (bulk_resumed_over_poloidal_link, bulk_delivered_on_poloidal_peer, bulk_fragments_per_640b) =
+        match shaper.poll_outcome(profile) {
+            ShaperPollOutcome::Dispatched(bulk_pkt) => {
+                let is_poloidal = bulk_pkt.lane == ChiralTrafficLane::HeterochiralPoloidal
+                    && bulk_pkt.routing == ShaperRoutingClass::PoloidalLocal;
+                let poloidal_hops = select_route_peers(&topo, sender_did, bulk_pkt.lane)
+                    .ok_or_else(|| {
+                        RadioError::KissFraming("select_route_peers poloidal failed".to_owned())
+                    })?;
+                let (bulk_msg_id, bulk_payload) = bulk_pkt.item;
+                let presenter_binding =
+                    SessionBinding::Ed25519EndpointId(trust.kp_chaser.public_key_bytes());
+                let target_did = poloidal_hops[0];
+                let target_addr = *addrs.get(&target_did).ok_or_else(|| {
+                    RadioError::KissFraming("missing poloidal peer addr".to_owned())
+                })?;
+                let sent_frags = sender_link
+                    .send_payload(target_addr, bulk_pkt.kind, bulk_msg_id, &bulk_payload)
+                    .await?;
+                let rx_link = links.get(&target_did).ok_or_else(|| {
+                    RadioError::KissFraming("missing poloidal rx link".to_owned())
+                })?;
+                let rx_peer = peers.get(&target_did).ok_or_else(|| {
+                    RadioError::KissFraming("missing poloidal rx peer".to_owned())
+                })?;
+                let mut delivered = false;
+                for _ in 0..sent_frags {
+                    if let Some((out, _)) = timeout(
+                        Duration::from_secs(3),
+                        rx_peer.recv_and_ingest_one(rx_link, Some(&presenter_binding)),
+                    )
+                    .await
+                    .map_err(|_| RadioError::KissFraming("poloidal bulk rx timeout".to_owned()))??
+                    {
+                        delivered = matches!(
+                            out,
+                            RadioBridgeOutcome::AuthEvaluated { .. }
+                                | RadioBridgeOutcome::OracleReportReceived(_)
+                        );
+                    }
+                }
+                (is_poloidal, delivered, bulk_pkt.fragment_count)
+            }
+            _ => (false, false, 0),
+        };
+
+    let quic_endpoints_instantiated: usize = peers
+        .values()
+        .map(OffGridRadioPeer::quic_endpoints_instantiated)
+        .sum();
+    let tx_wire_bytes_measured: u64 = links.values().map(|l| l.stats().tx_wire_bytes).sum();
+    let rx_wire_bytes_measured: u64 = links.values().map(|l| l.stats().rx_wire_bytes).sum();
+    let zero_quic_verified = quic_endpoints_instantiated == 0
+        && tx_wire_bytes_measured > 0
+        && rx_wire_bytes_measured > 0;
+
+    Ok(HelicalLora237ContentionReport {
+        seed,
+        profile: profile.as_str().to_owned(),
+        topology_nodes,
+        topology_chord_q,
+        topology_coprime_gcd,
+        sender_did,
+        toroidal_chord_dids,
+        poloidal_local_dids,
+        bulk_frames_enqueued: bulk_enqueued,
+        bulk_fragments_per_640b,
+        duty_cycle_besov_collar,
+        besov_norm_at_saturation,
+        bulk_paced_before_revocation,
+        revocation_payload_bytes: rev_bytes.len(),
+        revocation_fragments_on_lora237,
+        revocation_preempted_under_saturation,
+        revocation_besov_norm_at_dispatch,
+        revocation_routed_via_toroidal_chord,
+        bulk_still_queued_after_revocation,
+        revocation_applied_on_actuator,
+        revocation_applied_on_toroidal_peer,
+        i5_revocation_enforced,
+        airtime_ticks_until_bulk_resumes,
+        besov_norm_after_decay,
+        bulk_resumed_over_poloidal_link,
+        bulk_delivered_on_poloidal_peer,
+        quic_endpoints_instantiated,
+        zero_quic_verified,
+        tx_wire_bytes_measured,
+        rx_wire_bytes_measured,
+    })
 }

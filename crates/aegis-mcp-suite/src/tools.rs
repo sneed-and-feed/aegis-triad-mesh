@@ -1,13 +1,14 @@
-//! Deterministic 12-tool Triad/Stylo/LOB MCP catalog and execution engine.
+//! Deterministic 13-tool Triad/Stylo/LOB MCP catalog and execution engine.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aegis_triad_bridge::{
-    ContactEdgeSpec, ContactNodeSpec, L3Event, LobAction, LobEngine, LobSide, MorseRegime,
-    StyloTrackerEngine, TriadEngine, collect_arena_telemetry, gnc_run_terminal_audit,
-    pathion_q88_mul, render_synthetic_y8_frame,
+    CHIRAL_CELL_ALIGN, CHIRAL_CELL_BYTES, ChiralDyadicCell64, ContactEdgeSpec, ContactNodeSpec,
+    HelicalPhaseT2, L3Event, LobAction, LobEngine, LobSide, MorseRegime, StyloTrackerEngine,
+    TriadEngine, collect_arena_telemetry, gnc_run_terminal_audit, pathion_q88_mul,
+    render_synthetic_y8_frame,
 };
 use mesh_guard::{
     ContinuityVerdict, CyclicThrashDetector, EffectiveAnnotations, InvocationFingerprint,
@@ -21,8 +22,8 @@ pub const AEGIS_DEFAULT_SERVER_ID: &str = "upstream";
 pub const AEGIS_SERVER_NAME: &str = "aegis-mcp-suite";
 pub const AEGIS_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Canonical ordered list of all 12 deterministic MCP tools exposed by `aegis-mcp-suite`.
-pub const TOOL_NAMES: [&str; 12] = [
+/// Canonical ordered list of all 13 deterministic MCP tools exposed by `aegis-mcp-suite`.
+pub const TOOL_NAMES: [&str; 13] = [
     "triad_so_skew_step",
     "triad_cayley_so16",
     "triad_kelvin_mandel_so6",
@@ -35,6 +36,7 @@ pub const TOOL_NAMES: [&str; 12] = [
     "lob_morse_regime_audit",
     "aegis_verify_formal_invariants",
     "aegis_arena_telemetry",
+    "triad_helical_dyadic_step",
 ];
 
 fn read_only_local_annotations(title: &str) -> ToolAnnotations {
@@ -47,7 +49,7 @@ fn read_only_local_annotations(title: &str) -> ToolAnnotations {
     }
 }
 
-/// Returns the deterministic catalog of all 12 MCP `ToolDescriptor`s.
+/// Returns the deterministic catalog of all 13 MCP `ToolDescriptor`s.
 #[must_use]
 pub fn tool_descriptors() -> Vec<ToolDescriptor> {
     vec![
@@ -467,10 +469,86 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
             annotations: read_only_local_annotations("Aegis Triad Arena SRAM Telemetry"),
             icons: Vec::new(),
         },
+        ToolDescriptor {
+            name: "triad_helical_dyadic_step".to_owned(),
+            title: Some("Triad Helical Chiral Dyadic Besov Step".to_owned()),
+            description: "Executes a hardware-constant-time, zero-float 8-shell Littlewood-Paley chiral dyadic cascade step normed in discrete Besov B^s_{infty,1} Banach space and coupled to a branchless T^2 helical phase oscillator.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["uPlus", "uMinus", "nuBaseQ12", "besovCap"],
+                "properties": {
+                    "uPlus": {
+                        "type": "array",
+                        "description": "8 signed Q16.16 homochiral dyadic shell amplitudes in [-2147483648, 2147483647].",
+                        "items": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+                        "minItems": 8,
+                        "maxItems": 8
+                    },
+                    "uMinus": {
+                        "type": "array",
+                        "description": "8 signed Q16.16 heterochiral dyadic shell amplitudes in [-2147483648, 2147483647].",
+                        "items": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+                        "minItems": 8,
+                        "maxItems": 8
+                    },
+                    "nuBaseQ12": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4096,
+                        "description": "Base Q0.12 viscous damping rate in 0..=4096."
+                    },
+                    "besovCap": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Discrete Besov B^0_{infty,1} surge viscosity threshold."
+                    },
+                    "pitchQ12": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4096,
+                        "description": "Optional explicit Q0.12 helical cascade pitch in 0..=4096 (derived from HelicalPhaseT2 when omitted)."
+                    },
+                    "thetaTor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 65535,
+                        "description": "Optional initial toroidal phase angle on T^2 in 0..=65535 (default 0)."
+                    },
+                    "thetaPol": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 65535,
+                        "description": "Optional initial poloidal phase angle on T^2 in 0..=65535 (default 0)."
+                    },
+                    "pStep": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 65535,
+                        "description": "Optional per-step toroidal winding increment in 0..=65535 (default 0)."
+                    },
+                    "qStep": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 65535,
+                        "description": "Optional per-step poloidal winding increment in 0..=65535 (default 0)."
+                    },
+                    "steps": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64,
+                        "description": "Optional number of chiral dyadic steps to execute in 1..=64 (default 1)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: None,
+            annotations: read_only_local_annotations("Triad Helical Chiral Dyadic Besov Step"),
+            icons: Vec::new(),
+        },
     ]
 }
 
-/// Thread-safe, deterministic execution engine backing all 12 Aegis MCP tools.
+/// Thread-safe, deterministic execution engine backing all 13 Aegis MCP tools.
 #[derive(Debug)]
 pub struct AegisMcpEngine {
     triad: Mutex<TriadEngine>,
@@ -497,7 +575,7 @@ impl AegisMcpEngine {
         }
     }
 
-    /// Executes one of the 12 deterministic MCP tools with validated JSON arguments.
+    /// Executes one of the 13 deterministic MCP tools with validated JSON arguments.
     pub fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
         self.total_invocations.fetch_add(1, Ordering::SeqCst);
         match name {
@@ -513,6 +591,7 @@ impl AegisMcpEngine {
             "lob_morse_regime_audit" => self.exec_lob_morse_regime_audit(args),
             "aegis_verify_formal_invariants" => self.exec_verify_formal_invariants(args),
             "aegis_arena_telemetry" => self.exec_arena_telemetry(),
+            "triad_helical_dyadic_step" => self.exec_triad_helical_dyadic_step(args),
             other => Err(format!("unknown tool '{other}'")),
         }
     }
@@ -918,6 +997,52 @@ impl AegisMcpEngine {
                 "moreau_se2_unilateral_non_penetration".to_owned(),
                 mc.clamped && mc.min_normal_velocity >= -1.0e-5,
             );
+
+            // Chiral dyadic 64B layout, corner Cayley SO(2) L^2 preservation,
+            // negative-lane viscous decay to ZERO, and Besov surge contraction.
+            let layout_ok = core::mem::size_of::<ChiralDyadicCell64>() == CHIRAL_CELL_BYTES
+                && core::mem::align_of::<ChiralDyadicCell64>() == CHIRAL_CELL_ALIGN;
+            let (cx0, cy0) = ChiralDyadicCell64::cayley_so2_q12(0, i32::MIN, 4096);
+            let e0_before = (i32::MIN as i128) * (i32::MIN as i128);
+            let e0_after = (cx0 as i128) * (cx0 as i128) + (cy0 as i128) * (cy0 as i128);
+            let (cx1, cy1) = ChiralDyadicCell64::cayley_so2_q12(i32::MIN, i32::MIN, 1697);
+            let e1_before = 2 * ((i32::MIN as i128) * (i32::MIN as i128));
+            let e1_after = (cx1 as i128) * (cx1 as i128) + (cy1 as i128) * (cy1 as i128);
+            let corners_ok = e0_after <= e0_before && e1_after <= e1_before;
+
+            let mut neg_cell = ChiralDyadicCell64 {
+                u_plus: [-1; 8],
+                u_minus: [-1; 8],
+            };
+            neg_cell.viscous_damp(1);
+            let neg_decay_ok = neg_cell == ChiralDyadicCell64::ZERO;
+
+            let mut surge_cell = ChiralDyadicCell64 {
+                u_plus: [
+                    120_000, -80_000, 50_000, -30_000, 20_000, -10_000, 5_000, -1,
+                ],
+                u_minus: [
+                    -90_000, 70_000, -60_000, 40_000, -25_000, 15_000, -8_000, -1,
+                ],
+            };
+            let initial_besov = surge_cell.besov_peak_norm(0);
+            let mut prev_l2 = surge_cell.l2_energy_u128();
+            let mut l2_monotone = true;
+            let mut phase = HelicalPhaseT2::new(8_192, 0);
+            for _ in 0..8 {
+                surge_cell.step(32, 100_000, phase.pitch_q12());
+                phase.advance(2_048, 1_024);
+                let cur_l2 = surge_cell.l2_energy_u128();
+                if cur_l2 > prev_l2 {
+                    l2_monotone = false;
+                }
+                prev_l2 = cur_l2;
+            }
+            let besov_contracted = surge_cell.besov_peak_norm(0) < initial_besov;
+            checks.insert(
+                "chiral_dyadic_l2_and_besov_decay".to_owned(),
+                layout_ok && corners_ok && neg_decay_ok && l2_monotone && besov_contracted,
+            );
         }
 
         if scope == "all" || scope == "guard" {
@@ -998,6 +1123,51 @@ impl AegisMcpEngine {
             "arenaTelemetry": report,
             "triadTelemetry": triad_snap,
             "lobTelemetry": lob_snap
+        }))
+    }
+
+    fn exec_triad_helical_dyadic_step(&self, args: &Value) -> Result<Value, String> {
+        let u_plus = parse_i32_8(args, "uPlus")?;
+        let u_minus = parse_i32_8(args, "uMinus")?;
+        let nu_base_q12 = parse_u16_bounded(args, "nuBaseQ12", 0, 4096)?;
+        let besov_cap = parse_u64(args, "besovCap")?;
+        let explicit_pitch = parse_optional_u16_bounded(args, "pitchQ12", 0, 4096)?;
+        let theta_tor = parse_optional_u16_bounded(args, "thetaTor", 0, u16::MAX)?.unwrap_or(0);
+        let theta_pol = parse_optional_u16_bounded(args, "thetaPol", 0, u16::MAX)?.unwrap_or(0);
+        let p_step = parse_optional_u16_bounded(args, "pStep", 0, u16::MAX)?.unwrap_or(0);
+        let q_step = parse_optional_u16_bounded(args, "qStep", 0, u16::MAX)?.unwrap_or(0);
+        let steps = parse_optional_u32_bounded(args, "steps", 1, 64)?.unwrap_or(1);
+
+        let mut cell = ChiralDyadicCell64 { u_plus, u_minus };
+        let mut phase = HelicalPhaseT2::new(theta_tor, theta_pol);
+        let l2_before = cell.l2_energy_u128();
+
+        for _ in 0..steps {
+            let step_pitch = explicit_pitch.unwrap_or_else(|| phase.pitch_q12());
+            cell.step(nu_base_q12, besov_cap, step_pitch);
+            phase.advance(p_step, q_step);
+        }
+
+        let l2_after = cell.l2_energy_u128();
+        let final_pitch_q12 = explicit_pitch.unwrap_or_else(|| phase.pitch_q12());
+
+        Ok(json!({
+            "uPlus": cell.u_plus,
+            "uMinus": cell.u_minus,
+            "besovPeakNorm0": cell.besov_peak_norm(0),
+            "besovPeakNorm1": cell.besov_peak_norm(1),
+            "l2EnergyBefore": l2_before.to_string(),
+            "l2EnergyAfter": l2_after.to_string(),
+            "l2NonIncreasing": l2_after <= l2_before,
+            "chiralityIndexQ16": cell.chirality_index_q16(),
+            "homochiralNorm": cell.homochiral_norm(),
+            "heterochiralNorm": cell.heterochiral_norm(),
+            "finalThetaTor": phase.theta_tor,
+            "finalThetaPol": phase.theta_pol,
+            "finalPitchQ12": final_pitch_q12,
+            "stepsExecuted": steps,
+            "cellSizeBytes": CHIRAL_CELL_BYTES,
+            "cellAlignBytes": CHIRAL_CELL_ALIGN
         }))
     }
 }
@@ -1132,4 +1302,69 @@ fn parse_i16_32(obj: &Value, key: &str) -> Result<[i16; 32], String> {
         out[idx] = i16::try_from(v).map_err(|_| format!("{key}[{idx}] out of i16 range: {v}"))?;
     }
     Ok(out)
+}
+
+fn parse_i32_8(obj: &Value, key: &str) -> Result<[i32; 8], String> {
+    let arr = obj
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing array '{key}'"))?;
+    if arr.len() != 8 {
+        return Err(format!("{key} must contain exactly 8 integers"));
+    }
+    let mut out = [0i32; 8];
+    for (idx, item) in arr.iter().enumerate() {
+        let v = item
+            .as_i64()
+            .ok_or_else(|| format!("{key}[{idx}] must be an integer"))?;
+        out[idx] = i32::try_from(v).map_err(|_| format!("{key}[{idx}] out of i32 range: {v}"))?;
+    }
+    Ok(out)
+}
+
+fn parse_u16_bounded(obj: &Value, key: &str, min: u16, max: u16) -> Result<u16, String> {
+    let v = parse_u64(obj, key)?;
+    let narrowed = u16::try_from(v).map_err(|_| format!("'{key}' out of u16 range: {v}"))?;
+    if narrowed < min || narrowed > max {
+        return Err(format!("'{key}' must be in {min}..={max} (got {narrowed})"));
+    }
+    Ok(narrowed)
+}
+
+fn parse_optional_u16_bounded(
+    obj: &Value,
+    key: &str,
+    min: u16,
+    max: u16,
+) -> Result<Option<u16>, String> {
+    let Some(val) = obj.get(key) else {
+        return Ok(None);
+    };
+    let v = val
+        .as_u64()
+        .ok_or_else(|| format!("'{key}' must be a non-negative integer"))?;
+    let narrowed = u16::try_from(v).map_err(|_| format!("'{key}' out of u16 range: {v}"))?;
+    if narrowed < min || narrowed > max {
+        return Err(format!("'{key}' must be in {min}..={max} (got {narrowed})"));
+    }
+    Ok(Some(narrowed))
+}
+
+fn parse_optional_u32_bounded(
+    obj: &Value,
+    key: &str,
+    min: u32,
+    max: u32,
+) -> Result<Option<u32>, String> {
+    let Some(val) = obj.get(key) else {
+        return Ok(None);
+    };
+    let v = val
+        .as_u64()
+        .ok_or_else(|| format!("'{key}' must be a non-negative integer"))?;
+    let narrowed = u32::try_from(v).map_err(|_| format!("'{key}' out of u32 range: {v}"))?;
+    if narrowed < min || narrowed > max {
+        return Err(format!("'{key}' must be in {min}..={max} (got {narrowed})"));
+    }
+    Ok(Some(narrowed))
 }

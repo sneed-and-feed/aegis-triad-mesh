@@ -6,6 +6,7 @@
 //! enforce `#![forbid(unsafe_code)]` and `BTreeMap`/`BTreeSet`-only determinism, delegating
 //! heap-allocated 64-byte aligned arena construction strictly to this bridge crate.
 
+pub mod chiral;
 pub mod gnc;
 pub mod lob;
 pub mod stylo;
@@ -13,6 +14,10 @@ pub mod triad;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use chiral::{
+    CHIRAL_CELL_ALIGN, CHIRAL_CELL_BYTES, ChiralDyadicArena64, ChiralDyadicCell64, HelicalPhaseT2,
+};
 
 pub use gnc::{
     DEFAULT_MEAN_MOTION, DEFAULT_ORBIT_RADIUS_M, EARTH_MU, GncAuditSummary, GncStepOutput,

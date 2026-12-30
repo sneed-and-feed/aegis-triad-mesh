@@ -62,7 +62,8 @@ use crate::policy::{
     LobPolicyError, PolicyRefinementProof, load_exec_policy, verify_sovereign_lob_refinement,
 };
 use crate::provider::{
-    LobTriadObservationProvider, feed_micro_price_e4, feed_morse_regime, feed_ofi_purified_i64,
+    BESOV_COLLAR_MAX_Q16, LobTriadObservationProvider, feed_besov_peak_q16,
+    feed_cascade_chirality_q16, feed_micro_price_e4, feed_morse_regime, feed_ofi_purified_i64,
 };
 
 /// ALPN for pooled QUIC `256 B` `RatchetStrict` revocation push from Sentinel to Execution Guard.
@@ -788,6 +789,191 @@ pub fn should_trigger_flash_crash_preemption(
 ) -> bool {
     regime_report.signer_dids.len() >= min_signers
         && regime_report.scaled_int_value() == Some(i64::from(MorseRegime::StepManeuver.as_code()))
+}
+
+/// Deterministic nested 3-horizon (`10 us`, `100 us`, `1 ms`) `ADD -> CANCEL` quote-stuffing
+/// generator designed to evade a 1-tick (`1 us`) impulse gate while illuminating heterochiral
+/// shells `7` (`10 us`), `5` (`100 us`), and `4` (`1 ms`) with `cascade-chirality-q16 < 0`.
+#[must_use]
+pub fn build_nested_three_horizon_quote_stuffing_events() -> Vec<L3Event> {
+    let mut events = Vec::with_capacity(8 * (2 + 4 * (2 + 3 * 2)));
+
+    for burst in 0..8u64 {
+        let t_base = 10_000_000 + burst * 1_200_000;
+        let oid_outer = 20_000 + burst * 100;
+
+        // Outer 1 ms (`1_000_000 ns`) quote-stuffing shell (`shell 4`): sits inside the spread
+        // while inner 100 us and 10 us bursts fire, creating multi-tick micro-price displacement
+        // without any causal execution.
+        events.push(L3Event {
+            action: LobAction::Add,
+            order_id: oid_outer,
+            side: LobSide::Ask,
+            price: 10_040,
+            volume: 900,
+            timestamp_ns: t_base,
+        });
+        events.push(L3Event {
+            action: LobAction::Cancel,
+            order_id: oid_outer,
+            side: LobSide::Ask,
+            price: 10_040,
+            volume: 900,
+            timestamp_ns: t_base + 1_000_000,
+        });
+
+        // Four nested 100 us (`100_000 ns`) quote-stuffing shells (`shell 5`).
+        for m in 0..4u64 {
+            let t_mid = t_base + 50_000 + m * 220_000;
+            let oid_mid = oid_outer + 10 + m;
+            let (side_mid, price_mid) = if m % 2 == 0 {
+                (LobSide::Ask, 10_044)
+            } else {
+                (LobSide::Bid, 10_006)
+            };
+            events.push(L3Event {
+                action: LobAction::Add,
+                order_id: oid_mid,
+                side: side_mid,
+                price: price_mid,
+                volume: 700,
+                timestamp_ns: t_mid,
+            });
+            events.push(L3Event {
+                action: LobAction::Cancel,
+                order_id: oid_mid,
+                side: side_mid,
+                price: price_mid,
+                volume: 700,
+                timestamp_ns: t_mid + 100_000,
+            });
+
+            // Three nested 10 us (`10_000 ns`) quote-stuffing bursts (`shell 7`) inside each 100 us window.
+            for k in 0..3u64 {
+                let t_in = t_mid + 15_000 + k * 25_000;
+                let oid_in = oid_outer + 30 + m * 4 + k;
+                let (side_in, price_in) = if (m + k) % 2 == 0 {
+                    (LobSide::Ask, 10_048)
+                } else {
+                    (LobSide::Bid, 10_002)
+                };
+                events.push(L3Event {
+                    action: LobAction::Add,
+                    order_id: oid_in,
+                    side: side_in,
+                    price: price_in,
+                    volume: 500,
+                    timestamp_ns: t_in,
+                });
+                events.push(L3Event {
+                    action: LobAction::Cancel,
+                    order_id: oid_in,
+                    side: side_in,
+                    price: price_in,
+                    volume: 500,
+                    timestamp_ns: t_in + 10_000,
+                });
+            }
+        }
+    }
+
+    events.sort_by_key(|ev| (ev.timestamp_ns, ev.order_id, ev.action.as_u8()));
+    events
+}
+
+/// Deterministic cross-scale homochiral `STEP_MANEUVER` liquidity sweep generator:
+/// executes resting bid depth across `1 ms`, `100 us`, and `10 us` horizons with aggressive
+/// institutional ask follow-through, driving `besov-peak-q16 > BESOV_COLLAR_MAX_Q16`,
+/// `cascade-chirality-q16 > 0`, `morse-regime == StepManeuver (2)`, and `micro-price-e4 < 98_000_000`.
+#[must_use]
+pub fn build_homochiral_cross_scale_sweep_events() -> Vec<L3Event> {
+    vec![
+        // 1 ms macro causal execution tranche against top bid (oid=1 at 10_000).
+        L3Event {
+            action: LobAction::Execute,
+            order_id: 1,
+            side: LobSide::Bid,
+            price: 10_000,
+            volume: 400,
+            timestamp_ns: 25_000_000,
+        },
+        // 100 us meso causal execution tranche.
+        L3Event {
+            action: LobAction::Execute,
+            order_id: 1,
+            side: LobSide::Bid,
+            price: 10_000,
+            volume: 350,
+            timestamp_ns: 25_100_000,
+        },
+        // 10 us micro causal execution tranche wiping remaining top bid depth -> liquidity vacuum.
+        L3Event {
+            action: LobAction::Execute,
+            order_id: 1,
+            side: LobSide::Bid,
+            price: 10_000,
+            volume: 250,
+            timestamp_ns: 25_110_000,
+        },
+        // Aggressive institutional ask stepping into vacuum at 9_700.
+        L3Event {
+            action: LobAction::Add,
+            order_id: 30_001,
+            side: LobSide::Ask,
+            price: 9_700,
+            volume: 1_000,
+            timestamp_ns: 25_120_000,
+        },
+        // 100 us + 10 us follow-through sweep through backstop bid (oid=3 at 9_600).
+        L3Event {
+            action: LobAction::Execute,
+            order_id: 3,
+            side: LobSide::Bid,
+            price: 9_600,
+            volume: 500,
+            timestamp_ns: 25_220_000,
+        },
+        L3Event {
+            action: LobAction::Execute,
+            order_id: 3,
+            side: LobSide::Bid,
+            price: 9_600,
+            volume: 500,
+            timestamp_ns: 25_230_000,
+        },
+        // Aggressive institutional ask follow-through at 9_620 confirming sustained StepManeuver.
+        L3Event {
+            action: LobAction::Add,
+            order_id: 30_002,
+            side: LobSide::Ask,
+            price: 9_620,
+            volume: 1_000,
+            timestamp_ns: 25_240_000,
+        },
+    ]
+}
+
+/// Chiral dyadic multi-horizon preemption trigger rule evaluated across `3-of-5` venue quorums:
+/// returns `true` iff `>= min_signers` verified venue observers agree on:
+/// 1. `MorseRegime::StepManeuver` (`ScaledInt(2)`),
+/// 2. Besov `B^0_{infty,1}` peak norm exceeding `besov_collar_q16`, AND
+/// 3. Strictly positive homochiral cascade chirality (`cascade-chirality-q16 > 0`),
+///    suppressing heterochiral multi-horizon quote-stuffing churn (`cascade-chirality-q16 < 0`).
+#[must_use]
+pub fn should_trigger_chiral_cascade_preemption(
+    regime_report: &OracleQuorumReport,
+    besov_report: &OracleQuorumReport,
+    chirality_report: &OracleQuorumReport,
+    min_signers: usize,
+    besov_collar_q16: i64,
+) -> bool {
+    should_trigger_flash_crash_preemption(regime_report, min_signers)
+        && besov_report.signer_dids.len() >= min_signers
+        && chirality_report.signer_dids.len() >= min_signers
+        && besov_report
+            .scaled_int_value()
+            .is_some_and(|v| v > besov_collar_q16)
+        && chirality_report.scaled_int_value().is_some_and(|c| c > 0)
 }
 
 fn make_signed_bundle(
@@ -2063,4 +2249,721 @@ pub fn report_within_lob_collar(
         && report
             .scaled_int_value()
             .is_some_and(|v| v >= min_e4 && v <= max_e4)
+}
+
+/// Complete outcome of the 5-node multi-horizon quote-stuffing vs. cross-scale homochiral
+/// cascade `I5` preemption benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiHorizonCascadeOutcome {
+    pub seed: u64,
+    pub symbol: String,
+    pub all_64b_aligned: bool,
+    pub nominal_quorum_besov_peak_q16: i64,
+    pub nominal_quorum_chirality_q16: i64,
+    pub stuffing_quorum_besov_peak_q16: i64,
+    pub stuffing_quorum_chirality_q16: i64,
+    pub stuffing_quorum_signers: usize,
+    pub stuffing_byzantine_excluded: bool,
+    pub stuffing_watchers_armed: bool,
+    pub stuffing_false_preemptions: u64,
+    pub sweep_quorum_morse_regime: i64,
+    pub sweep_quorum_micro_price_e4: i64,
+    pub sweep_quorum_besov_peak_q16: i64,
+    pub sweep_quorum_chirality_q16: i64,
+    pub sweep_quorum_signers: usize,
+    pub revocation_envelope_bytes: usize,
+    pub quic_pool_reused: bool,
+    pub quic_orchestrator_watcher_cancelled: bool,
+    pub quic_daemon_node_revoked: bool,
+    pub quic_post_revocation_deny_reason: String,
+    pub reticulum500_fragments: usize,
+    pub radio_orchestrator_watcher_cancelled: bool,
+    pub radio_daemon_node_revoked: bool,
+    pub radio_post_revocation_deny_reason: String,
+    pub timings: LiveBenchmarkTimings,
+}
+
+/// Run a live 5-node Iroh QUIC `3-of-5` floor-median oracle benchmark exercising
+/// `lob/<sym>/besov-peak-q16` and `lob/<sym>/cascade-chirality-q16`:
+/// 1. Nominal book baseline (`besov-peak-q16 <= BESOV_COLLAR_MAX_Q16`, `chirality > 0`).
+/// 2. Nested 3-horizon (`10 us`, `100 us`, `1 ms`) quote-stuffing + Byzantine venue reporting
+///    a forged homochiral surge: `3-of-5` quorum records `cascade-chirality-q16 < 0` and armed
+///    QUIC + `Reticulum500` preemption watchers record `0` false `I5` preemptions.
+/// 3. Cross-scale homochiral `STEP_MANEUVER` liquidity sweep: `3-of-5` quorum records
+///    `besov-peak-q16 > BESOV_COLLAR_MAX_Q16` and `cascade-chirality-q16 > 0`, triggering exact
+///    `256 B` `RatchetStrict` `I5` revocation over pooled QUIC + `Reticulum500` KISS radio in
+///    `< 1 ms` (`< 1,000 us`) in `--release`.
+#[allow(clippy::too_many_lines)]
+pub async fn run_five_node_multi_horizon_cascade_benchmark(
+    seed: u64,
+    symbol: &str,
+) -> Result<MultiHorizonCascadeOutcome, SentinelError> {
+    let feed_price = feed_micro_price_e4(symbol);
+    let feed_morse = feed_morse_regime(symbol);
+    let feed_besov = feed_besov_peak_q16(symbol);
+    let feed_chirality = feed_cascade_chirality_q16(symbol);
+
+    let exec_engine = load_exec_policy(None)?;
+    let SentinelManifestFixture {
+        kp_root,
+        kp_presenter,
+        manifest,
+        base_state,
+        epoch_cid,
+        seeds,
+    } = build_sentinel_manifest(seed)?;
+    let kp_auth = DaemonKeypair::from_seed(AUTH_DID, seeds[&AUTH_DID]);
+    let (bundle, leaf_cid) = make_signed_bundle(&kp_root, &seeds, epoch_cid)?;
+    let presenter_binding = SessionBinding::Ed25519EndpointId(kp_presenter.public_key_bytes());
+    let key_registry = manifest.build_key_registry();
+
+    // 1. Spawn 5 live venue observer nodes (`OracleHandler` over loopback Iroh QUIC).
+    let lookup = MemoryLookup::new();
+    let mut venue_providers: Vec<Arc<LobTriadObservationProvider>> = Vec::with_capacity(5);
+    let mut venue_routers: Vec<Router> = Vec::with_capacity(5);
+    let mut venue_addrs: Vec<EndpointAddr> = Vec::with_capacity(5);
+
+    for (idx, &did) in VENUE_DIDS.iter().enumerate() {
+        let provider = Arc::new(
+            LobTriadObservationProvider::new(format!("venue-chiral-{}", idx + 1))
+                .with_symbol(symbol),
+        );
+        let kp = DaemonKeypair::from_seed(did, seeds[&did]);
+        let bound = bind_offline_endpoint(
+            SecretKey::from_bytes(&seeds[&did]),
+            TransportMode::loopback_with(lookup.clone()),
+            None,
+        )
+        .await
+        .map_err(|e| SentinelError::Protocol(format!("bind venue {did}: {e}")))?;
+        let addr = bound.endpoint.addr();
+        lookup.add_endpoint_info(addr.clone());
+
+        let handler = OracleHandler::new(
+            kp,
+            Arc::new(VirtualClock::new(BENCHMARK_NOW_TS)),
+            Arc::clone(&provider) as Arc<dyn ObservationProvider>,
+        );
+        let router = Router::builder(bound.endpoint)
+            .accept(DAEMON_ORACLE_ALPN, handler)
+            .spawn();
+
+        venue_providers.push(provider);
+        venue_routers.push(router);
+        venue_addrs.push(addr);
+    }
+
+    let all_64b_aligned = venue_providers.iter().all(|p| p.is_64b_aligned(symbol));
+    if !all_64b_aligned {
+        return Err(SentinelError::Protocol(
+            "LOBStateArena / ChiralDyadicCell64 64-byte alignment check failed".to_owned(),
+        ));
+    }
+
+    // 2. Spawn Sentinel, Primary QUIC Guard, and Zero-QUIC Reticulum500 Radio Guard.
+    let sentinel_node = Arc::new(
+        DaemonNode::spawn(DaemonNodeConfig {
+            did: SENTINEL_DID,
+            secret_seed: seeds[&SENTINEL_DID],
+            trust_manifest: manifest.clone(),
+            initial_state: base_state.clone(),
+            transport_mode: TransportMode::loopback_with(lookup.clone()),
+            transport_hook: None,
+            clock: Arc::new(VirtualClock::new(BENCHMARK_NOW_TS)),
+            gossip_bootstrap: Vec::new(),
+            policy_engine: None,
+            ranging_sensor: None,
+            max_bound_rtt_ns: None,
+            session_binding_verifier: None,
+            pq_policy: PqEnforcementPolicy::default(),
+            crypto_provider: None,
+            durable_dir: None,
+            signer_backend: None,
+            gossip_key_mode: GossipKeyMode::RatchetStrict,
+        })
+        .await?,
+    );
+    lookup.add_endpoint_info(sentinel_node.endpoint_addr());
+
+    let guard_quic = Arc::new(
+        DaemonNode::spawn_with_policy_mode(
+            DaemonNodeConfig {
+                did: GUARD_QUIC_DID,
+                secret_seed: seeds[&GUARD_QUIC_DID],
+                trust_manifest: manifest.clone(),
+                initial_state: base_state.clone(),
+                transport_mode: TransportMode::loopback_with(lookup.clone()),
+                transport_hook: None,
+                clock: Arc::new(VirtualClock::new(BENCHMARK_NOW_TS)),
+                gossip_bootstrap: Vec::new(),
+                policy_engine: None,
+                ranging_sensor: None,
+                max_bound_rtt_ns: None,
+                session_binding_verifier: None,
+                pq_policy: PqEnforcementPolicy::default(),
+                crypto_provider: None,
+                durable_dir: None,
+                signer_backend: None,
+                gossip_key_mode: GossipKeyMode::RatchetStrict,
+            },
+            AuthPolicyMode::FastKernelWithAppCedar(Some(Arc::new(exec_engine.clone()))),
+        )
+        .await?,
+    );
+
+    let guard_radio = Arc::new(
+        DaemonNode::spawn_with_policy_mode(
+            DaemonNodeConfig {
+                did: GUARD_RADIO_DID,
+                secret_seed: seeds[&GUARD_RADIO_DID],
+                trust_manifest: manifest.clone(),
+                initial_state: base_state.clone(),
+                transport_mode: TransportMode::Loopback {
+                    lookup: MemoryLookup::new(),
+                },
+                transport_hook: None,
+                clock: Arc::new(VirtualClock::new(BENCHMARK_NOW_TS)),
+                gossip_bootstrap: Vec::new(),
+                policy_engine: None,
+                ranging_sensor: None,
+                max_bound_rtt_ns: None,
+                session_binding_verifier: None,
+                pq_policy: PqEnforcementPolicy::default(),
+                crypto_provider: None,
+                durable_dir: None,
+                signer_backend: None,
+                gossip_key_mode: GossipKeyMode::RatchetStrict,
+            },
+            AuthPolicyMode::FastKernelWithAppCedar(Some(Arc::new(exec_engine))),
+        )
+        .await?,
+    );
+
+    // Mount pooled QUIC revocation endpoint & pre-warm pool.
+    let (quic_preempt_tx, quic_preempt_rx) = watch::channel::<Option<Cid>>(None);
+    let rev_server_seed = derive_key_seed(seed, GUARD_QUIC_DID, 0x78);
+    let rev_bound = bind_offline_endpoint(
+        SecretKey::from_bytes(&rev_server_seed),
+        TransportMode::loopback_with(lookup.clone()),
+        None,
+    )
+    .await
+    .map_err(|e| SentinelError::Protocol(format!("bind revocation handler: {e}")))?;
+    let rev_handler_addr = rev_bound.endpoint.addr();
+    lookup.add_endpoint_info(rev_handler_addr.clone());
+    let rev_router = Router::builder(rev_bound.endpoint)
+        .accept(
+            DAEMON_LOB_REVOCATION_ALPN,
+            RatchetRevocationHandler {
+                guard_node: Arc::clone(&guard_quic),
+                preempt_tx: quic_preempt_tx,
+            },
+        )
+        .spawn();
+
+    let rev_pool = QuicConnectionPool::new();
+    warmup_revocation_pool(
+        sentinel_node.endpoint(),
+        &rev_pool,
+        rev_handler_addr.clone(),
+    )
+    .await?;
+
+    // Set up `Reticulum500` KISS virtual airlink.
+    let radio_tx = Arc::new(UdpRadioLink::bind_loopback(RadioMtuProfile::Reticulum500).await?);
+    let radio_rx = Arc::new(UdpRadioLink::bind_loopback(RadioMtuProfile::Reticulum500).await?);
+    let radio_rx_addr = radio_rx.local_addr()?;
+    let radio_bridge_tx =
+        RadioMeshBridge::new(Arc::clone(&sentinel_node), RadioMtuProfile::Reticulum500);
+    let radio_bridge_rx = Arc::new(RadioMeshBridge::new(
+        Arc::clone(&guard_radio),
+        RadioMtuProfile::Reticulum500,
+    ));
+
+    let price_quorum_policy = OracleQuorumPolicy {
+        quorum_k: 3,
+        max_age_sec: 30,
+        max_dispersion: 50_000,
+    };
+    let regime_quorum_policy = OracleQuorumPolicy {
+        quorum_k: 3,
+        max_age_sec: 30,
+        max_dispersion: 0,
+    };
+    let besov_quorum_policy = OracleQuorumPolicy {
+        quorum_k: 3,
+        max_age_sec: 30,
+        max_dispersion: 100_000,
+    };
+    let chirality_quorum_policy = OracleQuorumPolicy {
+        quorum_k: 3,
+        max_age_sec: 30,
+        max_dispersion: 2_048,
+    };
+
+    let mut tool_reg_quic = StaticToolRegistry::new();
+    tool_reg_quic.register(LOB_EXECUTE_TOOL, |args: &Value| {
+        Ok(json!({ "status": "filled", "symbol": args["symbol"] }))
+    });
+    let guardrail_quic = LocalToolGuardrail::new(Arc::new(tool_reg_quic))
+        .with_transport_medium("quic")
+        .with_tool(build_lob_execute_tool_spec(symbol, price_quorum_policy));
+
+    let mut tool_reg_radio = StaticToolRegistry::new();
+    tool_reg_radio.register(LOB_EXECUTE_TOOL, |args: &Value| {
+        Ok(json!({ "status": "filled-radio", "symbol": args["symbol"] }))
+    });
+    let guardrail_radio = LocalToolGuardrail::new(Arc::new(tool_reg_radio))
+        .with_transport_medium("reticulum-500")
+        .with_tool(build_lob_execute_tool_spec(symbol, price_quorum_policy));
+
+    let oracle_pool = Arc::new(QuicConnectionPool::new());
+    let rpc_timeout = Duration::from_secs(3);
+    let mut total_events_per_venue: u64 = 0;
+
+    let collect_quorum =
+        |feed: &str, round: u64, policy: &OracleQuorumPolicy, pool: &Arc<QuicConnectionPool>| {
+            let endpoint = sentinel_node.endpoint().clone();
+            let pool = Arc::clone(pool);
+            let peers = venue_addrs.clone();
+            let feed = feed.to_owned();
+            let reg = key_registry.clone();
+            let st = base_state.clone();
+            let policy = *policy;
+            async move {
+                let outcome = collect_oracle_quorum(
+                    &endpoint,
+                    &pool,
+                    &peers,
+                    &feed,
+                    round,
+                    rpc_timeout,
+                    &reg,
+                    &st,
+                    BENCHMARK_NOW_TS,
+                    &policy,
+                )
+                .await?;
+                outcome.report.ok_or_else(|| {
+                    SentinelError::Protocol(format!(
+                        "quorum failed for feed '{feed}' round {round} (rejected={})",
+                        outcome.rejected_count
+                    ))
+                })
+            }
+        };
+
+    // =========================================================================
+    // PHASE A: Nominal Book Seeding across all 5 Venue Nodes
+    // =========================================================================
+    for (idx, provider) in venue_providers.iter().enumerate() {
+        let events = build_phase1_nominal_events(seed, idx);
+        if idx == 0 {
+            total_events_per_venue += events.len() as u64;
+        }
+        provider.ingest_batch(symbol, &events)?;
+    }
+
+    let nom_price_report =
+        collect_quorum(&feed_price, 1, &price_quorum_policy, &oracle_pool).await?;
+    let nom_besov_report =
+        collect_quorum(&feed_besov, 1, &besov_quorum_policy, &oracle_pool).await?;
+    let nom_chirality_report =
+        collect_quorum(&feed_chirality, 1, &chirality_quorum_policy, &oracle_pool).await?;
+
+    let nominal_quorum_besov_peak_q16 = nom_besov_report.scaled_int_value().unwrap_or(0);
+    let nominal_quorum_chirality_q16 = nom_chirality_report.scaled_int_value().unwrap_or(0);
+
+    // =========================================================================
+    // PHASE B: Nested 3-Horizon (10 us, 100 us, 1 ms) Quote-Stuffing with
+    //          ARMED QUIC + Reticulum500 Preemption Watchers + Byzantine Venue
+    // =========================================================================
+    let (radio_preempt_tx, radio_preempt_rx) = watch::channel::<Option<Cid>>(None);
+    let radio_rx_task = {
+        let bridge_rx = Arc::clone(&radio_bridge_rx);
+        let link_rx = Arc::clone(&radio_rx);
+        let preempt_tx = radio_preempt_tx.clone();
+        tokio::spawn(async move {
+            let outcome = bridge_rx.recv_and_ingest_one(&link_rx, None).await?;
+            if let Some((RadioBridgeOutcome::GossipApplied(GossipDelta::RevocationNotice(rev)), _)) =
+                outcome
+                && let Some(cid) = rev.body.target_cid
+            {
+                let _ = preempt_tx.send(Some(cid));
+            }
+            Ok::<(), RadioError>(())
+        })
+    };
+
+    let stuffing_false_counter = Arc::new(AtomicU64::new(0));
+    let (stop_quic_tx, mut stop_quic_rx) = oneshot::channel::<()>();
+    let (stop_radio_tx, mut stop_radio_rx) = oneshot::channel::<()>();
+
+    let stuffing_quic_watcher = {
+        let mut rx = quic_preempt_rx.clone();
+        let node = Arc::clone(&guard_quic);
+        let counter = Arc::clone(&stuffing_false_counter);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_ok()
+                            && (rx.borrow().is_some()
+                                || node.revoked_full_cids_snapshot().contains(&leaf_cid))
+                        {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        } else {
+                            break;
+                        }
+                    }
+                    _ = &mut stop_quic_rx => break,
+                }
+            }
+        })
+    };
+
+    let stuffing_radio_watcher = {
+        let mut rx = radio_preempt_rx.clone();
+        let node = Arc::clone(&guard_radio);
+        let counter = Arc::clone(&stuffing_false_counter);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_ok()
+                            && (rx.borrow().is_some()
+                                || node.revoked_full_cids_snapshot().contains(&leaf_cid))
+                        {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        } else {
+                            break;
+                        }
+                    }
+                    _ = &mut stop_radio_rx => break,
+                }
+            }
+        })
+    };
+    tokio::task::yield_now().await;
+
+    let stuffing_events = build_nested_three_horizon_quote_stuffing_events();
+    total_events_per_venue += stuffing_events.len() as u64;
+    let mid_split = stuffing_events.len() / 2;
+
+    // Venue 5 (`did = 105`) turns Byzantine and reports a forged homochiral Besov surge!
+    let byzantine_did = VENUE_DIDS[4];
+    venue_providers[4].set_feed_override(&feed_besov, 8_000_000);
+    venue_providers[4].set_feed_override(&feed_chirality, 65_536);
+    venue_providers[4]
+        .set_feed_override(&feed_morse, i64::from(MorseRegime::StepManeuver.as_code()));
+
+    // Ingest in two halves (mid-burst and post-burst) evaluating the real preemption trigger each time.
+    let mut last_stuffing_besov = 0i64;
+    let mut last_stuffing_chirality = 0i64;
+    let mut last_stuffing_signers = 0usize;
+    let mut stuffing_byzantine_excluded = false;
+
+    for (chunk_idx, chunk) in [&stuffing_events[..mid_split], &stuffing_events[mid_split..]]
+        .into_iter()
+        .enumerate()
+    {
+        for provider in &venue_providers {
+            provider.ingest_batch(symbol, chunk)?;
+        }
+        let round = 2 + chunk_idx as u64;
+        let st_regime = collect_quorum(&feed_morse, round, &regime_quorum_policy, &oracle_pool)
+            .await
+            .ok();
+        let st_besov =
+            collect_quorum(&feed_besov, round, &besov_quorum_policy, &oracle_pool).await?;
+        let st_chirality = collect_quorum(
+            &feed_chirality,
+            round,
+            &chirality_quorum_policy,
+            &oracle_pool,
+        )
+        .await?;
+
+        let triggered = st_regime.as_ref().is_some_and(|reg| {
+            should_trigger_chiral_cascade_preemption(
+                reg,
+                &st_besov,
+                &st_chirality,
+                3,
+                BESOV_COLLAR_MAX_Q16,
+            )
+        });
+        if triggered {
+            let rev_false = SignedRevocation::sign(
+                &kp_root,
+                RevocationBody {
+                    target_cid: Some(leaf_cid),
+                    target_did: None,
+                    issuer: ROOT_DID,
+                    timestamp: BENCHMARK_NOW_TS + 1,
+                },
+            )?;
+            let env_false = sentinel_node
+                .gossip()
+                .seal_ratcheted_delta(&GossipDelta::RevocationNotice(rev_false))?;
+            let raw_false = env_false.to_bytes();
+            let _ = push_revocation_pooled_quic(
+                sentinel_node.endpoint(),
+                &rev_pool,
+                rev_handler_addr.clone(),
+                &raw_false,
+            )
+            .await;
+            let _ = radio_bridge_tx
+                .send_gossip_256(&radio_tx, radio_rx_addr, &env_false)
+                .await;
+        }
+
+        last_stuffing_besov = st_besov.scaled_int_value().unwrap_or(0);
+        last_stuffing_chirality = st_chirality.scaled_int_value().unwrap_or(0);
+        last_stuffing_signers = st_chirality.signer_dids.len();
+        stuffing_byzantine_excluded = !st_besov.signer_dids.contains(&byzantine_did)
+            && !st_chirality.signer_dids.contains(&byzantine_did)
+            && st_chirality.signer_dids.len() >= 3;
+    }
+
+    tokio::task::yield_now().await;
+    let _ = stop_quic_tx.send(());
+    let _ = stop_radio_tx.send(());
+    let _ = stuffing_quic_watcher.await;
+    let _ = stuffing_radio_watcher.await;
+
+    let mut stuffing_false_preemptions = stuffing_false_counter.load(Ordering::SeqCst);
+    if guard_quic.revoked_full_cids_snapshot().contains(&leaf_cid) {
+        stuffing_false_preemptions = stuffing_false_preemptions.saturating_add(1);
+    }
+    if guard_radio.revoked_full_cids_snapshot().contains(&leaf_cid) {
+        stuffing_false_preemptions = stuffing_false_preemptions.saturating_add(1);
+    }
+
+    // Clear venue 5 override before Phase C market-wide homochiral liquidity sweep.
+    venue_providers[4].clear_feed_overrides();
+
+    // =========================================================================
+    // PHASE C: Cross-Scale Homochiral `STEP_MANEUVER` Liquidity Sweep ->
+    //          < 1 ms Dual-Path `256 B` `RatchetStrict` `I5` Preemption
+    // =========================================================================
+    let sweep_events = build_homochiral_cross_scale_sweep_events();
+    total_events_per_venue += sweep_events.len() as u64;
+    for provider in &venue_providers {
+        provider.ingest_batch(symbol, &sweep_events)?;
+    }
+
+    let sw_price = collect_quorum(&feed_price, 4, &price_quorum_policy, &oracle_pool).await?;
+    let sw_regime = collect_quorum(&feed_morse, 4, &regime_quorum_policy, &oracle_pool).await?;
+    let sw_besov = collect_quorum(&feed_besov, 4, &besov_quorum_policy, &oracle_pool).await?;
+    let sw_chirality =
+        collect_quorum(&feed_chirality, 4, &chirality_quorum_policy, &oracle_pool).await?;
+
+    let sweep_quorum_micro_price_e4 = sw_price.scaled_int_value().unwrap_or(0);
+    let sweep_quorum_morse_regime = sw_regime.scaled_int_value().unwrap_or(-1);
+    let sweep_quorum_besov_peak_q16 = sw_besov.scaled_int_value().unwrap_or(0);
+    let sweep_quorum_chirality_q16 = sw_chirality.scaled_int_value().unwrap_or(0);
+
+    if !should_trigger_chiral_cascade_preemption(
+        &sw_regime,
+        &sw_besov,
+        &sw_chirality,
+        3,
+        BESOV_COLLAR_MAX_Q16,
+    ) {
+        return Err(SentinelError::Protocol(format!(
+            "expected homochiral cascade trigger (morse={sweep_quorum_morse_regime}, besov={sweep_quorum_besov_peak_q16}, chirality={sweep_quorum_chirality_q16})"
+        )));
+    }
+
+    let inflight_quic_task = {
+        let mut rx = quic_preempt_rx.clone();
+        let node = Arc::clone(&guard_quic);
+        tokio::spawn(async move {
+            tokio::select! {
+                changed = rx.changed() => {
+                    let hit = changed.is_ok()
+                        && *rx.borrow() == Some(leaf_cid)
+                        && node.revoked_full_cids_snapshot().contains(&leaf_cid);
+                    (hit, Instant::now())
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => (false, Instant::now()),
+            }
+        })
+    };
+
+    let inflight_radio_task = {
+        let mut rx = radio_preempt_rx.clone();
+        let node = Arc::clone(&guard_radio);
+        tokio::spawn(async move {
+            tokio::select! {
+                changed = rx.changed() => {
+                    let hit = changed.is_ok()
+                        && *rx.borrow() == Some(leaf_cid)
+                        && node.revoked_full_cids_snapshot().contains(&leaf_cid);
+                    (hit, Instant::now())
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => (false, Instant::now()),
+            }
+        })
+    };
+    tokio::task::yield_now().await;
+
+    let full_t0 = Instant::now();
+    let rev = SignedRevocation::sign(
+        &kp_root,
+        RevocationBody {
+            target_cid: Some(leaf_cid),
+            target_did: None,
+            issuer: ROOT_DID,
+            timestamp: BENCHMARK_NOW_TS + 2,
+        },
+    )?;
+    let envelope = sentinel_node
+        .gossip()
+        .seal_ratcheted_delta(&GossipDelta::RevocationNotice(rev))?;
+    let raw_256 = envelope.to_bytes();
+    if raw_256.len() != RATCHET_REVOCATION_BYTES {
+        return Err(SentinelError::Protocol(format!(
+            "expected 256 B RatchetStrict envelope, got {}",
+            raw_256.len()
+        )));
+    }
+
+    let dispatch_t0 = Instant::now();
+    let sign_and_seal_latency_us =
+        dispatch_t0.saturating_duration_since(full_t0).as_micros() as u64;
+
+    let (quic_push_res, radio_send_res) = tokio::join!(
+        push_revocation_pooled_quic(
+            sentinel_node.endpoint(),
+            &rev_pool,
+            rev_handler_addr.clone(),
+            &raw_256,
+        ),
+        radio_bridge_tx.send_gossip_256(&radio_tx, radio_rx_addr, &envelope),
+    );
+    quic_push_res?;
+    let reticulum500_fragments = radio_send_res?;
+
+    let (quic_join, radio_join, radio_rx_join) = timeout(Duration::from_secs(3), async {
+        tokio::join!(inflight_quic_task, inflight_radio_task, radio_rx_task)
+    })
+    .await
+    .map_err(|_| SentinelError::Protocol("timed out awaiting chiral I5 preemption".to_owned()))?;
+
+    radio_rx_join
+        .map_err(|e| SentinelError::Protocol(format!("radio rx task panicked: {e}")))??;
+    let (quic_orchestrator_watcher_cancelled, quic_done_at) = quic_join
+        .map_err(|e| SentinelError::Protocol(format!("inflight quic task panicked: {e}")))?;
+    let (radio_orchestrator_watcher_cancelled, radio_done_at) = radio_join
+        .map_err(|e| SentinelError::Protocol(format!("inflight radio task panicked: {e}")))?;
+
+    let quic_daemon_node_revoked = guard_quic.revoked_full_cids_snapshot().contains(&leaf_cid);
+    let radio_daemon_node_revoked = guard_radio.revoked_full_cids_snapshot().contains(&leaf_cid);
+
+    let quic_dispatch_to_wakeup_us = quic_done_at
+        .saturating_duration_since(dispatch_t0)
+        .as_micros() as u64;
+    let radio_dispatch_to_wakeup_us = radio_done_at
+        .saturating_duration_since(dispatch_t0)
+        .as_micros() as u64;
+    let combined_dispatch_to_wakeup_us =
+        quic_dispatch_to_wakeup_us.max(radio_dispatch_to_wakeup_us);
+
+    let quic_full_seal_and_dispatch_us =
+        quic_done_at.saturating_duration_since(full_t0).as_micros() as u64;
+    let radio_full_seal_and_dispatch_us =
+        radio_done_at.saturating_duration_since(full_t0).as_micros() as u64;
+    let combined_full_seal_and_dispatch_us =
+        quic_full_seal_and_dispatch_us.max(radio_full_seal_and_dispatch_us);
+
+    // Confirm post-revocation fail-closed denial on BOTH guards.
+    let post_rev_args = json!({
+        "symbol": symbol,
+        "side": "buy",
+        "amountCents": 100_000,
+        "limitPriceE4": nom_price_report.scaled_int_value().unwrap_or(100_250_000),
+    });
+    let post_quic_meta = make_invoke_meta(11);
+    let post_quic_bundle = bundle_with_presence(&bundle, &kp_auth, &post_quic_meta, epoch_cid)?;
+    let (post_quic_outcome, _) = guardrail_quic.authorize_and_execute_with_receipt(
+        &guard_quic,
+        &presenter_binding,
+        &post_quic_meta,
+        &post_quic_bundle,
+        LOB_EXECUTE_TOOL,
+        &post_rev_args,
+        Some(&nom_price_report),
+    )?;
+    let post_radio_meta = make_invoke_meta(12);
+    let post_radio_bundle = bundle_with_presence(&bundle, &kp_auth, &post_radio_meta, epoch_cid)?;
+    let (post_radio_outcome, _) = guardrail_radio.authorize_and_execute_with_receipt(
+        &guard_radio,
+        &presenter_binding,
+        &post_radio_meta,
+        &post_radio_bundle,
+        LOB_EXECUTE_TOOL,
+        &post_rev_args,
+        Some(&nom_price_report),
+    )?;
+
+    let quic_pool_connect_count = rev_pool.connect_count();
+    let quic_pool_reuse_count = rev_pool.reuse_count();
+
+    oracle_pool.close_all(0, b"done");
+    rev_pool.close_all(0, b"done");
+    let _ = rev_router.shutdown().await;
+    for router in venue_routers {
+        let _ = router.shutdown().await;
+    }
+
+    Ok(MultiHorizonCascadeOutcome {
+        seed,
+        symbol: symbol.to_owned(),
+        all_64b_aligned,
+        nominal_quorum_besov_peak_q16,
+        nominal_quorum_chirality_q16,
+        stuffing_quorum_besov_peak_q16: last_stuffing_besov,
+        stuffing_quorum_chirality_q16: last_stuffing_chirality,
+        stuffing_quorum_signers: last_stuffing_signers,
+        stuffing_byzantine_excluded,
+        stuffing_watchers_armed: true,
+        stuffing_false_preemptions,
+        sweep_quorum_morse_regime,
+        sweep_quorum_micro_price_e4,
+        sweep_quorum_besov_peak_q16,
+        sweep_quorum_chirality_q16,
+        sweep_quorum_signers: sw_besov
+            .signer_dids
+            .len()
+            .min(sw_chirality.signer_dids.len()),
+        revocation_envelope_bytes: raw_256.len(),
+        quic_pool_reused: quic_pool_reuse_count >= 1,
+        quic_orchestrator_watcher_cancelled,
+        quic_daemon_node_revoked,
+        quic_post_revocation_deny_reason: format!("{:?}", post_quic_outcome.deny_reason),
+        reticulum500_fragments,
+        radio_orchestrator_watcher_cancelled,
+        radio_daemon_node_revoked,
+        radio_post_revocation_deny_reason: format!("{:?}", post_radio_outcome.deny_reason),
+        timings: LiveBenchmarkTimings {
+            sign_and_seal_latency_us,
+            quic_dispatch_to_wakeup_us,
+            radio_dispatch_to_wakeup_us,
+            combined_dispatch_to_wakeup_us,
+            quic_full_seal_and_dispatch_us,
+            radio_full_seal_and_dispatch_us,
+            combined_full_seal_and_dispatch_us,
+            quic_dispatch_within_1ms: quic_dispatch_to_wakeup_us < PREEMPTION_SLA_US,
+            radio_dispatch_within_1ms: radio_dispatch_to_wakeup_us < PREEMPTION_SLA_US,
+            quic_full_within_1ms: quic_full_seal_and_dispatch_us < PREEMPTION_SLA_US,
+            radio_full_within_1ms: radio_full_seal_and_dispatch_us < PREEMPTION_SLA_US,
+            quic_pool_connect_count,
+            quic_pool_reuse_count,
+            total_l3_events_per_venue: total_events_per_venue,
+        },
+    })
 }

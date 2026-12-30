@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use aegis_stylo_swarm::run_multiseed_evaluation;
+use aegis_stylo_swarm::{run_helical_triad_evaluation, run_multiseed_evaluation};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -26,11 +26,41 @@ struct Cli {
     /// Output directory for deterministic CSV, JSON, SVG, and DMR1 receipt artifacts.
     #[arg(long, default_value = "./results/run_a")]
     out: PathBuf,
+    /// Run opt-in Helical-Toroid Chiral Dyadic Triad evaluation (Scenario 05 corkscrew decoy
+    /// separator, Moreau SE(2) chatter Besov damping, and MeshtasticLoRa237 chiral contention).
+    #[arg(long, default_value_t = false)]
+    helical_triad: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    if cli.helical_triad {
+        let artifacts = run_helical_triad_evaluation(cli.seed, cli.seeds, &cli.out).await?;
+        let r = &artifacts.report;
+        println!(
+            "aegis-stylo-swarm v{} [--helical-triad] | seeds={}..{} | s05_min_acc={:.4} min_chirality_margin_q16={} tp={} tn={} fp={} | chatter_min_red_pct={:.2} max_damped_miss_m={:.5} min_moreau_dvn={:.6} | lora_preempt_all={} i5_all={} quic_eps={} tx_B={} rx_B={} | out={}",
+            aegis_stylo_swarm::SWARM_VERSION,
+            cli.seed,
+            cli.seed + cli.seeds.saturating_sub(1) as u64,
+            r.min_corkscrew_separation_accuracy,
+            r.min_chirality_margin_q16,
+            r.total_active_true_positives,
+            r.total_decoy_true_negatives,
+            r.total_decoy_false_positives,
+            r.min_chatter_energy_reduction_pct,
+            r.max_damped_miss_distance_m,
+            r.min_damped_moreau_delta_v_n,
+            r.all_lora_revocations_preempted_under_saturation,
+            r.all_i5_revocations_enforced,
+            r.quic_endpoints_instantiated_total,
+            r.total_lora_tx_wire_bytes_measured,
+            r.total_lora_rx_wire_bytes_measured,
+            artifacts.summary_path.display(),
+        );
+        return Ok(());
+    }
+
     let artifacts = run_multiseed_evaluation(cli.seed, cli.seeds, &cli.out).await?;
     let r = &artifacts.report;
 

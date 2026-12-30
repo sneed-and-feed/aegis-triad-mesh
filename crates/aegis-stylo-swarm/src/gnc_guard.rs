@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use aegis_triad_bridge::{
-    ContactEdgeSpec, ContactNodeSpec, GuidanceConfig6Dof, SpacecraftConfig6Dof,
-    SpacecraftState6Dof, TriadEngine, gnc_compute_commands, gnc_step_rk4,
+    ChiralDyadicCell64, ContactEdgeSpec, ContactNodeSpec, GuidanceConfig6Dof, HelicalPhaseT2,
+    SpacecraftConfig6Dof, SpacecraftState6Dof, TriadEngine, gnc_compute_commands, gnc_step_rk4,
     quaternion_from_two_vectors, quaternion_norm, quaternion_to_rot_matrix,
 };
 use iroh::EndpointId;
@@ -919,5 +919,375 @@ pub async fn run_guarded_6dof_gnc_docking(
             dmr1_deny_receipts_appended: abort_dmr1_denies,
         },
         trajectory,
+    })
+}
+
+/// Deterministic telemetry comparing undamped Moreau SE(2) terminal approach against
+/// `ChiralDyadicCell64` Besov chatter-bounded terminal approach near the unilateral keep-out cone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HelicalChatterGncSummary {
+    pub seed: u64,
+    pub baseline_final_miss_distance_m: f64,
+    pub damped_final_miss_distance_m: f64,
+    pub damped_intercept_success: bool,
+    pub baseline_moreau_min_delta_v_n: f32,
+    pub damped_moreau_min_delta_v_n: f32,
+    pub baseline_moreau_clamps: u64,
+    pub damped_moreau_clamps: u64,
+    pub baseline_terminal_chatter_energy_n2: f64,
+    pub damped_terminal_chatter_energy_n2: f64,
+    pub chatter_energy_reduction_pct: f64,
+    pub baseline_total_delta_v_mps: f64,
+    pub damped_total_delta_v_mps: f64,
+    pub peak_chatter_besov_b0_q16: u64,
+    pub peak_chatter_besov_b1_q16: u64,
+    pub final_chatter_chirality_q16: i32,
+    pub besov_damping_activations: u64,
+    pub damped_final_quat_norm_residual: f64,
+    pub zero_keepout_penetration_verified: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChatterSimResult {
+    final_miss_distance_m: f64,
+    moreau_min_delta_v_n: f32,
+    moreau_clamps: u64,
+    terminal_chatter_energy_n2: f64,
+    total_delta_v_mps: f64,
+    peak_besov_b0_q16: u64,
+    peak_besov_b1_q16: u64,
+    final_chirality_q16: i32,
+    besov_damping_activations: u64,
+    final_quat_norm_residual: f64,
+}
+
+fn simulate_terminal_moreau_chatter(
+    seed: u64,
+    enable_besov_damping: bool,
+) -> Result<ChatterSimResult, GuardError> {
+    const TERMINAL_ZONE_M: f64 = 40.0;
+    const BESOV_B1_CHATTER_COLLAR: u64 = 250_000;
+    const CHIRAL_NU_BASE_Q12: u16 = 24;
+    const CHIRAL_BESOV_CAP: u64 = 160_000;
+    const WINDING_P_TOR: u16 = 257;
+    const WINDING_Q_POL: u16 = 613;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x4845_4C49);
+    let plant_cfg = SpacecraftConfig6Dof::default();
+    let guidance_cfg = GuidanceConfig6Dof::default();
+
+    let initial_range_m: f64 = 500.0;
+    let dt: f64 = 0.05;
+    let max_duration_s: f64 = 180.0;
+    let target_impulse_time_s: f64 = 15.0;
+    let target_impulse_dv = [
+        rng.gen_range(-0.08..=0.08),
+        0.25 + rng.gen_range(-0.04..=0.04),
+        rng.gen_range(-0.04..=0.04),
+    ];
+
+    let init_pos = [
+        rng.gen_range(-1.5..=1.5),
+        initial_range_m,
+        rng.gen_range(-1.0..=1.0),
+    ];
+    let mut state = SpacecraftState6Dof {
+        rel_pos: init_pos,
+        rel_vel: [0.0, -1.5, 0.0],
+        att_quat: quaternion_from_two_vectors([1.0, 0.0, 0.0], init_pos),
+        att_rate: [0.0, 0.0, 0.0],
+    };
+
+    let mut triad_engine = TriadEngine::new();
+    let mut chiral_cell = ChiralDyadicCell64::ZERO;
+    let mut helical_phase = HelicalPhaseT2::ZERO;
+
+    let total_steps = ((max_duration_s / dt).floor() as usize).min(20_000);
+    let mut moreau_clamps = 0u64;
+    let mut moreau_min_delta_v_n = f32::INFINITY;
+    let mut terminal_chatter_energy_n2 = 0.0f64;
+    let mut total_delta_v_mps = 0.0f64;
+    let mut peak_besov_b0_q16 = 0u64;
+    let mut peak_besov_b1_q16 = 0u64;
+    let mut besov_damping_activations = 0u64;
+
+    let mut thrust_ema = [0.0f64; 3];
+    let mut prev_ema = [0.0f64; 3];
+    let mut prev_raw_thrust = [0.0f64; 3];
+    let mut prev_df = [0.0f64; 3];
+    let mut prev_applied_thrust = [0.0f64; 3];
+    let mut has_terminal_prev = false;
+
+    for step in 0..total_steps {
+        let t = step as f64 * dt;
+        let cur_range = state.range_m();
+        if cur_range <= guidance_cfg.docking_range_threshold {
+            break;
+        }
+
+        if (t - target_impulse_time_s).abs() < 0.5 * dt {
+            state.rel_vel[0] += target_impulse_dv[0];
+            state.rel_vel[1] += target_impulse_dv[1];
+            state.rel_vel[2] += target_impulse_dv[2];
+        }
+
+        let inv_r = 1.0 / cur_range.max(1.0e-6);
+        let mut los = [
+            state.rel_pos[0] * inv_r,
+            state.rel_pos[1] * inv_r,
+            state.rel_pos[2] * inv_r,
+        ];
+
+        // Multi-frequency lateral LOS chatter excitation inside the terminal keep-out approach
+        // corridor (`0.35 m <= range <= 40.0 m`): 3 incommensurate high-frequency tones.
+        if (0.35..=TERMINAL_ZONE_M).contains(&cur_range) {
+            let taper = ((cur_range - 0.35) / 6.0).clamp(0.0, 1.0);
+            let s = step as f64;
+            let osc_x = 0.018 * (s * 1.17).sin()
+                + 0.014 * (s * 2.11 + 0.7).cos()
+                + 0.010 * (s * 2.83 + 1.4).sin();
+            let osc_z = 0.012 * (s * 1.43 + 0.4).cos() + 0.009 * (s * 2.47).sin();
+            los[0] += osc_x * taper;
+            los[2] += osc_z * taper;
+            let ln = (los[0] * los[0] + los[1] * los[1] + los[2] * los[2])
+                .sqrt()
+                .max(1.0e-12);
+            los[0] /= ln;
+            los[1] /= ln;
+            los[2] /= ln;
+        }
+
+        let (mut thrust, torque) =
+            gnc_compute_commands(&state, cur_range, los, &guidance_cfg, plant_cfg.mass_kg);
+
+        // ChiralDyadicCell64 Besov chatter damper in the terminal Moreau keep-out zone.
+        if cur_range <= TERMINAL_ZONE_M {
+            if !has_terminal_prev {
+                thrust_ema = thrust;
+                prev_ema = thrust;
+                prev_raw_thrust = thrust;
+                prev_df = [0.0; 3];
+            } else {
+                // Smooth low-frequency guidance trend vs high-frequency chatter residual
+                const EMA_ALPHA: f64 = 0.14;
+                for i in 0..3 {
+                    prev_ema[i] = thrust_ema[i];
+                    thrust_ema[i] = EMA_ALPHA * thrust[i] + (1.0 - EMA_ALPHA) * thrust_ema[i];
+                }
+                let hf_res = [
+                    thrust[0] - thrust_ema[0],
+                    thrust[1] - thrust_ema[1],
+                    thrust[2] - thrust_ema[2],
+                ];
+                let df = [
+                    thrust[0] - prev_raw_thrust[0],
+                    thrust[1] - prev_raw_thrust[1],
+                    thrust[2] - prev_raw_thrust[2],
+                ];
+                let trend_df = [
+                    thrust_ema[0] - prev_ema[0],
+                    thrust_ema[1] - prev_ema[1],
+                    thrust_ema[2] - prev_ema[2],
+                ];
+
+                let hf_norm =
+                    (hf_res[0] * hf_res[0] + hf_res[1] * hf_res[1] + hf_res[2] * hf_res[2]).sqrt();
+                let df_norm = (df[0] * df[0] + df[1] * df[1] + df[2] * df[2]).sqrt();
+                let trend_norm = (trend_df[0] * trend_df[0]
+                    + trend_df[1] * trend_df[1]
+                    + trend_df[2] * trend_df[2])
+                    .sqrt();
+                let reversal_dot = df[0] * prev_df[0] + df[1] * prev_df[1] + df[2] * prev_df[2];
+                let reversal_mag = if reversal_dot < 0.0 {
+                    (-reversal_dot).sqrt()
+                } else {
+                    0.0
+                };
+
+                // Inject sustained guidance trend into homochiral shells u_plus[0..2] and
+                // alternating multi-frequency thruster chatter into heterochiral u_minus[5..8].
+                let up0 = (trend_norm * 4_096.0).round().clamp(0.0, 80_000.0) as i32;
+                let um5 = (hf_norm * 6_553.6).round().clamp(0.0, 120_000.0) as i32;
+                let um6 = (df_norm * 4_096.0).round().clamp(0.0, 120_000.0) as i32;
+                let um7 = (reversal_mag * 8_192.0).round().clamp(0.0, 120_000.0) as i32;
+
+                chiral_cell.u_plus[0] = chiral_cell.u_plus[0].saturating_add(up0);
+                chiral_cell.u_minus[5] = chiral_cell.u_minus[5].saturating_add(um5);
+                chiral_cell.u_minus[6] = chiral_cell.u_minus[6].saturating_add(um6);
+                chiral_cell.u_minus[7] = chiral_cell.u_minus[7].saturating_add(um7);
+
+                helical_phase.advance_winding(1, WINDING_P_TOR, WINDING_Q_POL);
+                chiral_cell.step(
+                    CHIRAL_NU_BASE_Q12,
+                    CHIRAL_BESOV_CAP,
+                    helical_phase.pitch_q12(),
+                );
+
+                let b0 = chiral_cell.besov_peak_norm(0);
+                let b1 = chiral_cell.besov_peak_norm(1);
+                if b0 > peak_besov_b0_q16 {
+                    peak_besov_b0_q16 = b0;
+                }
+                if b1 > peak_besov_b1_q16 {
+                    peak_besov_b1_q16 = b1;
+                }
+
+                if enable_besov_damping && b1 > BESOV_B1_CHATTER_COLLAR {
+                    besov_damping_activations += 1;
+                    let excess = b1.saturating_sub(BESOV_B1_CHATTER_COLLAR) >> 14;
+                    let damp_q12 = (excess.saturating_mul(160)).min(3_584);
+                    let keep_frac = (4_096 - damp_q12) as f64 / 4_096.0;
+                    for i in 0..3 {
+                        thrust[i] = thrust_ema[i] + keep_frac * hf_res[i];
+                    }
+                }
+
+                prev_raw_thrust = [
+                    thrust_ema[0] + hf_res[0],
+                    thrust_ema[1] + hf_res[1],
+                    thrust_ema[2] + hf_res[2],
+                ];
+                prev_df = df;
+            }
+        }
+
+        // Moreau SE(2) unilateral keep-out coboundary projection (`delta_v_n >= 0`)
+        if cur_range <= TERMINAL_ZONE_M || step % 50 == 0 {
+            let lateral_wall_normal_x = if state.rel_pos[0] >= 0.0 {
+                1.0f32
+            } else {
+                -1.0f32
+            };
+            let cone_radius_m = (0.08 * cur_range).max(0.25);
+            let near_wall = state.rel_pos[0].abs() >= cone_radius_m || step == 200;
+            let nodes = [
+                ContactNodeSpec {
+                    id: 0,
+                    x: state.rel_pos[0] as f32,
+                    y: state.rel_pos[1] as f32,
+                    mass: plant_cfg.mass_kg as f32,
+                    radius: 0.5,
+                    is_fixed: false,
+                    ..Default::default()
+                },
+                ContactNodeSpec {
+                    id: 1,
+                    x: (state.rel_pos[0] + f64::from(lateral_wall_normal_x)) as f32,
+                    y: state.rel_pos[1] as f32,
+                    mass: 10_000.0,
+                    radius: 0.5,
+                    is_fixed: true,
+                    ..Default::default()
+                },
+            ];
+            let edges = [ContactEdgeSpec {
+                u: 0,
+                v: 1,
+                normal_x: lateral_wall_normal_x,
+                normal_y: 0.0,
+                contact_distance: 0.0,
+                is_active: near_wall,
+                edge_type: 0,
+            }];
+            let dv_x = ((thrust[0] / plant_cfg.mass_kg) * dt) as f32;
+            let dv_y = ((thrust[1] / plant_cfg.mass_kg) * dt) as f32;
+            let mc = triad_engine
+                .moreau_contact_se2(&nodes, &edges, 0, dv_x, dv_y)
+                .map_err(|e| GuardError::Protocol(format!("moreau_contact_se2: {e}")))?;
+            let dvn = if mc.min_normal_velocity == 0.0 {
+                0.0
+            } else {
+                mc.min_normal_velocity
+            };
+            if mc.active_edges > 0 && dvn < moreau_min_delta_v_n {
+                moreau_min_delta_v_n = dvn;
+            }
+            if mc.clamped {
+                moreau_clamps += 1;
+                thrust[0] = (f64::from(mc.proj_dx) / dt) * plant_cfg.mass_kg;
+                thrust[1] = (f64::from(mc.proj_dy) / dt) * plant_cfg.mass_kg;
+            }
+        }
+
+        let applied = [
+            thrust[0].clamp(-plant_cfg.max_thrust_n, plant_cfg.max_thrust_n),
+            thrust[1].clamp(-plant_cfg.max_thrust_n, plant_cfg.max_thrust_n),
+            thrust[2].clamp(-plant_cfg.max_thrust_n, plant_cfg.max_thrust_n),
+        ];
+        if cur_range <= TERMINAL_ZONE_M {
+            if has_terminal_prev {
+                let d0 = applied[0] - prev_applied_thrust[0];
+                let d1 = applied[1] - prev_applied_thrust[1];
+                let d2 = applied[2] - prev_applied_thrust[2];
+                terminal_chatter_energy_n2 += d0 * d0 + d1 * d1 + d2 * d2;
+            }
+            prev_applied_thrust = applied;
+            has_terminal_prev = true;
+        }
+
+        let step_out = gnc_step_rk4(&state, dt, applied, torque, &plant_cfg);
+        total_delta_v_mps += step_out.delta_v_mps;
+        state = step_out.next_state;
+    }
+
+    if !moreau_min_delta_v_n.is_finite() {
+        moreau_min_delta_v_n = 0.0;
+    }
+
+    Ok(ChatterSimResult {
+        final_miss_distance_m: state.range_m(),
+        moreau_min_delta_v_n,
+        moreau_clamps,
+        terminal_chatter_energy_n2,
+        total_delta_v_mps,
+        peak_besov_b0_q16,
+        peak_besov_b1_q16,
+        final_chirality_q16: chiral_cell.chirality_index_q16(),
+        besov_damping_activations,
+        final_quat_norm_residual: (quaternion_norm(state.att_quat) - 1.0).abs(),
+    })
+}
+
+/// Evaluates `ChiralDyadicCell64` Besov damping of multi-frequency terminal thruster chatter
+/// near the Moreau SE(2) unilateral keep-out cone (`delta_v_n >= 0`), proving reduced chatter
+/// energy while maintaining `<= 0.05 m` soft docking and zero keep-out penetration.
+pub fn run_helical_chatter_bounded_gnc_check(
+    seed: u64,
+) -> Result<HelicalChatterGncSummary, GuardError> {
+    let baseline = simulate_terminal_moreau_chatter(seed, false)?;
+    let damped = simulate_terminal_moreau_chatter(seed, true)?;
+    let reduction_pct = if baseline.terminal_chatter_energy_n2 > 0.0 {
+        ((baseline.terminal_chatter_energy_n2 - damped.terminal_chatter_energy_n2)
+            / baseline.terminal_chatter_energy_n2)
+            * 100.0
+    } else {
+        0.0
+    };
+    let guidance_cfg = GuidanceConfig6Dof::default();
+    let damped_intercept_success =
+        damped.final_miss_distance_m <= guidance_cfg.docking_range_threshold;
+    let zero_keepout_penetration_verified =
+        baseline.moreau_min_delta_v_n >= -1.0e-5 && damped.moreau_min_delta_v_n >= -1.0e-5;
+
+    Ok(HelicalChatterGncSummary {
+        seed,
+        baseline_final_miss_distance_m: baseline.final_miss_distance_m,
+        damped_final_miss_distance_m: damped.final_miss_distance_m,
+        damped_intercept_success,
+        baseline_moreau_min_delta_v_n: baseline.moreau_min_delta_v_n,
+        damped_moreau_min_delta_v_n: damped.moreau_min_delta_v_n,
+        baseline_moreau_clamps: baseline.moreau_clamps,
+        damped_moreau_clamps: damped.moreau_clamps,
+        baseline_terminal_chatter_energy_n2: baseline.terminal_chatter_energy_n2,
+        damped_terminal_chatter_energy_n2: damped.terminal_chatter_energy_n2,
+        chatter_energy_reduction_pct: reduction_pct,
+        baseline_total_delta_v_mps: baseline.total_delta_v_mps,
+        damped_total_delta_v_mps: damped.total_delta_v_mps,
+        peak_chatter_besov_b0_q16: damped.peak_besov_b0_q16,
+        peak_chatter_besov_b1_q16: damped.peak_besov_b1_q16,
+        final_chatter_chirality_q16: damped.final_chirality_q16,
+        besov_damping_activations: damped.besov_damping_activations,
+        damped_final_quat_norm_residual: damped.final_quat_norm_residual,
+        zero_keepout_penetration_verified,
     })
 }

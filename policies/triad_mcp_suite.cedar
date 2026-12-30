@@ -26,7 +26,8 @@ when {
         context.toolName == "triad_kelvin_mandel_so6" ||
         context.toolName == "triad_moreau_contact_se2" ||
         context.toolName == "triad_morse_gate_1d" ||
-        context.toolName == "triad_pathion_q88_mul"
+        context.toolName == "triad_pathion_q88_mul" ||
+        context.toolName == "triad_helical_dyadic_step"
     )
 };
 

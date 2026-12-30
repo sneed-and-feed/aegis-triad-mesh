@@ -65,6 +65,15 @@
           "openWorld": false
         }
       },
+      "triad_helical_dyadic_step": {
+        "interfaceCidHex": "62a23c2fc48361140d7049043db17f156df440af13e0c3f18a150b7089a32ad0",
+        "effectiveAnnotations": {
+          "readOnly": true,
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": false
+        }
+      },
       "triad_kelvin_mandel_so6": {
         "interfaceCidHex": "29ec3d9c7f70c02fb2b28d003806df68e5f0c53943fed45d3e8b5b0d8bcc3c11",
         "effectiveAnnotations": {

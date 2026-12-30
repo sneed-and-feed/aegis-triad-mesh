@@ -13,7 +13,8 @@
 
 #[cfg(target_arch = "wasm32")]
 use core::arch::wasm32::{
-    f32x4, f32x4_add, f32x4_extract_lane, f32x4_mul, f32x4_splat, f32x4_sub,
+    f32x4, f32x4_add, f32x4_extract_lane, f32x4_mul, f32x4_splat, f32x4_sub, i32x4, i32x4_abs,
+    i32x4_add, i32x4_extract_lane,
 };
 
 #[cfg(not(test))]
@@ -77,6 +78,24 @@ static mut LOB_OUT_F32: [f32; 32] = [0.0; 32];
 static mut BLAKE3_IN_BUF: [u8; 4096] = [0u8; 4096];
 static mut BLAKE3_OUT_BUF: [u8; 32] = [0u8; 32];
 
+/// Static buffers for the 8-shell Littlewood-Paley Chiral Dyadic Besov SIMD128 kernel:
+/// - `CHIRAL_IN_I32`:  `[u_plus[0..8], u_minus[0..8]]` (16 x i32 = 64 B)
+/// - `CHIRAL_OUT_I32`: `[u_plus[0..8], u_minus[0..8]]` after step(s)
+/// - `CHIRAL_METRICS_U64` (`10` slots):
+///   [0] besov_before (SIMD128 `i32x4_abs` Besov B^s_{infty,1} peak norm)
+///   [1] besov_after  (SIMD128 `i32x4_abs` Besov B^s_{infty,1} peak norm)
+///   [2] l2_before_lo (low 64 bits of exact u128 L2 energy before step)
+///   [3] l2_before_hi (high 64 bits of exact u128 L2 energy before step)
+///   [4] l2_after_lo  (low 64 bits of exact u128 L2 energy after step)
+///   [5] l2_after_hi  (high 64 bits of exact u128 L2 energy after step)
+///   [6] homochiral_after (SIMD128 `i32x4_abs` unweighted l^1 norm of u_plus)
+///   [7] heterochiral_after (SIMD128 `i32x4_abs` unweighted l^1 norm of u_minus)
+///   [8] chirality_q16_after (signed Q16.16 chirality index cast i64 -> u64)
+///   [9] besov_s0_after (SIMD128 `i32x4_abs` unweighted Besov B^0_{infty,1} norm)
+static mut CHIRAL_IN_I32: [i32; 16] = [0; 16];
+static mut CHIRAL_OUT_I32: [i32; 16] = [0; 16];
+static mut CHIRAL_METRICS_U64: [u64; 10] = [0; 10];
+
 #[unsafe(no_mangle)]
 pub extern "C" fn get_out_ptr() -> *const f32 {
     core::ptr::addr_of!(OUT_F32).cast::<f32>()
@@ -100,6 +119,21 @@ pub extern "C" fn get_blake3_in_ptr() -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn get_blake3_out_ptr() -> *const u8 {
     core::ptr::addr_of!(BLAKE3_OUT_BUF).cast::<u8>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn get_chiral_in_ptr() -> *mut i32 {
+    core::ptr::addr_of_mut!(CHIRAL_IN_I32).cast::<i32>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn get_chiral_out_ptr() -> *const i32 {
+    core::ptr::addr_of!(CHIRAL_OUT_I32).cast::<i32>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn get_chiral_metrics_ptr() -> *const u64 {
+    core::ptr::addr_of!(CHIRAL_METRICS_U64).cast::<u64>()
 }
 
 // ============================================================================
@@ -1301,6 +1335,354 @@ pub extern "C" fn run_sovereign_lob_sim(flags: u32) -> u32 {
     14
 }
 
+// ============================================================================
+// 9. Stretch B4: SIMD128 `i32x4_abs` Besov l^1 Reduction & ChiralDyadicCell64
+// ============================================================================
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+const fn chiral_ct_abs_u64(x: i32) -> u64 {
+    let v = x as i64;
+    let m = v >> 63;
+    ((v ^ m) - m) as u64
+}
+
+#[inline(always)]
+const fn chiral_ct_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    let lt_lo = (((v as i128) - (lo as i128)) >> 127) as i64;
+    let v1 = (lo & lt_lo) | (v & !lt_lo);
+    let gt_hi = (((hi as i128) - (v1 as i128)) >> 127) as i64;
+    (hi & gt_hi) | (v1 & !gt_hi)
+}
+
+#[inline(always)]
+const fn chiral_ct_div_pow2_12(prod: i64) -> i64 {
+    let bias = (prod >> 63) & 4095;
+    (prod + bias) >> 12
+}
+
+#[inline(always)]
+const fn chiral_ct_sdiv_q32(num: i64, denom: i64) -> i64 {
+    let sign = num >> 63;
+    let abs_num = ((num ^ sign) - sign) as u64;
+    let d = denom as u64;
+
+    let mut rem = abs_num;
+    let mut q = 0u64;
+    let mut step = 0u32;
+    while step < 32 {
+        let bit = 31 - step;
+        let shifted_d = d << bit;
+        let borrow = (rem.wrapping_sub(shifted_d)) >> 63;
+        let keep = 1u64 - borrow;
+        let mask = 0u64.wrapping_sub(keep);
+        rem = rem.wrapping_sub(shifted_d & mask);
+        q |= keep << bit;
+        step += 1;
+    }
+
+    let qi = q as i64;
+    (qi ^ sign) - sign
+}
+
+/// 4-lane SIMD128 `i32x4_abs` + `i32x4_add` Besov shell $\ell^1$ reduction (`|p[i]| + |m[i]|`).
+/// Exact across the entire `i32 x i32` domain including `(i32::MIN, i32::MIN)`.
+#[inline(never)]
+#[cfg(target_arch = "wasm32")]
+fn simd_besov_shell_l1_4(p: [i32; 4], m: [i32; 4]) -> [u64; 4] {
+    let vp = i32x4(p[0], p[1], p[2], p[3]);
+    let vm = i32x4(m[0], m[1], m[2], m[3]);
+    let ap = i32x4_abs(vp);
+    let am = i32x4_abs(vm);
+    let sum = i32x4_add(ap, am);
+    let lane = |s: i32, a: i32, b: i32| -> u64 {
+        let carry = (((a & b) as u32) >> 31) as u64;
+        (s as u32 as u64) + (carry << 32)
+    };
+    [
+        lane(
+            i32x4_extract_lane::<0>(sum),
+            i32x4_extract_lane::<0>(ap),
+            i32x4_extract_lane::<0>(am),
+        ),
+        lane(
+            i32x4_extract_lane::<1>(sum),
+            i32x4_extract_lane::<1>(ap),
+            i32x4_extract_lane::<1>(am),
+        ),
+        lane(
+            i32x4_extract_lane::<2>(sum),
+            i32x4_extract_lane::<2>(ap),
+            i32x4_extract_lane::<2>(am),
+        ),
+        lane(
+            i32x4_extract_lane::<3>(sum),
+            i32x4_extract_lane::<3>(ap),
+            i32x4_extract_lane::<3>(am),
+        ),
+    ]
+}
+
+#[inline(never)]
+#[cfg(not(target_arch = "wasm32"))]
+fn simd_besov_shell_l1_4(p: [i32; 4], m: [i32; 4]) -> [u64; 4] {
+    [
+        chiral_ct_abs_u64(p[0]) + chiral_ct_abs_u64(m[0]),
+        chiral_ct_abs_u64(p[1]) + chiral_ct_abs_u64(m[1]),
+        chiral_ct_abs_u64(p[2]) + chiral_ct_abs_u64(m[2]),
+        chiral_ct_abs_u64(p[3]) + chiral_ct_abs_u64(m[3]),
+    ]
+}
+
+#[inline(never)]
+#[cfg(target_arch = "wasm32")]
+fn simd_abs_sum_4(v: [i32; 4]) -> u64 {
+    let av = i32x4_abs(i32x4(v[0], v[1], v[2], v[3]));
+    (i32x4_extract_lane::<0>(av) as u32 as u64)
+        + (i32x4_extract_lane::<1>(av) as u32 as u64)
+        + (i32x4_extract_lane::<2>(av) as u32 as u64)
+        + (i32x4_extract_lane::<3>(av) as u32 as u64)
+}
+
+#[inline(never)]
+#[cfg(not(target_arch = "wasm32"))]
+fn simd_abs_sum_4(v: [i32; 4]) -> u64 {
+    chiral_ct_abs_u64(v[0])
+        + chiral_ct_abs_u64(v[1])
+        + chiral_ct_abs_u64(v[2])
+        + chiral_ct_abs_u64(v[3])
+}
+
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChiralDyadicCell64 {
+    pub u_plus: [i32; 8],
+    pub u_minus: [i32; 8],
+}
+
+impl ChiralDyadicCell64 {
+    pub const ZERO: Self = Self {
+        u_plus: [0; 8],
+        u_minus: [0; 8],
+    };
+
+    #[inline(always)]
+    pub const fn cayley_so2_q12(x: i32, y: i32, w_q12: i32) -> (i32, i32) {
+        let w = chiral_ct_clamp_i64(w_q12 as i64, -4096, 4096);
+        let s2: i64 = 1 << 24;
+        let ww = w * w;
+        let denom = s2 + ww;
+        let n1 = s2 - ww;
+        let n2 = 8192 * w;
+        let num_x = n1 * (x as i64) - n2 * (y as i64);
+        let num_y = n2 * (x as i64) + n1 * (y as i64);
+        let qx = chiral_ct_sdiv_q32(num_x, denom);
+        let qy = chiral_ct_sdiv_q32(num_y, denom);
+        let cx = chiral_ct_clamp_i64(qx, i32::MIN as i64, i32::MAX as i64) as i32;
+        let cy = chiral_ct_clamp_i64(qy, i32::MIN as i64, i32::MAX as i64) as i32;
+        (cx, cy)
+    }
+
+    #[inline]
+    pub fn besov_peak_norm(&self, s_shift: u32) -> u64 {
+        let s = if s_shift > 2 { 2 } else { s_shift };
+        let lo = simd_besov_shell_l1_4(
+            [self.u_plus[0], self.u_plus[1], self.u_plus[2], self.u_plus[3]],
+            [self.u_minus[0], self.u_minus[1], self.u_minus[2], self.u_minus[3]],
+        );
+        let hi = simd_besov_shell_l1_4(
+            [self.u_plus[4], self.u_plus[5], self.u_plus[6], self.u_plus[7]],
+            [self.u_minus[4], self.u_minus[5], self.u_minus[6], self.u_minus[7]],
+        );
+        let mut acc = 0u64;
+        acc = acc.saturating_add(lo[0]);
+        acc = acc.saturating_add(lo[1] << s);
+        acc = acc.saturating_add(lo[2] << (s * 2));
+        acc = acc.saturating_add(lo[3] << (s * 3));
+        acc = acc.saturating_add(hi[0] << (s * 4));
+        acc = acc.saturating_add(hi[1] << (s * 5));
+        acc = acc.saturating_add(hi[2] << (s * 6));
+        acc = acc.saturating_add(hi[3] << (s * 7));
+        acc
+    }
+
+    #[inline]
+    pub fn homochiral_norm(&self) -> u64 {
+        simd_abs_sum_4([self.u_plus[0], self.u_plus[1], self.u_plus[2], self.u_plus[3]])
+            + simd_abs_sum_4([self.u_plus[4], self.u_plus[5], self.u_plus[6], self.u_plus[7]])
+    }
+
+    #[inline]
+    pub fn heterochiral_norm(&self) -> u64 {
+        simd_abs_sum_4([
+            self.u_minus[0],
+            self.u_minus[1],
+            self.u_minus[2],
+            self.u_minus[3],
+        ]) + simd_abs_sum_4([
+            self.u_minus[4],
+            self.u_minus[5],
+            self.u_minus[6],
+            self.u_minus[7],
+        ])
+    }
+
+    #[inline]
+    pub const fn l2_energy_u128(&self) -> u128 {
+        let mut acc = 0u128;
+        let mut n = 0usize;
+        while n < 8 {
+            let up = self.u_plus[n] as i128;
+            let um = self.u_minus[n] as i128;
+            acc += (up * up) as u128;
+            acc += (um * um) as u128;
+            n += 1;
+        }
+        acc
+    }
+
+    #[inline]
+    pub fn chirality_index_q16(&self) -> i32 {
+        let plus = self.homochiral_norm() as i128;
+        let minus = self.heterochiral_norm() as i128;
+        let total = plus + minus;
+        if total == 0 {
+            return 0;
+        }
+        (((plus - minus) << 16) / total) as i32
+    }
+
+    #[inline]
+    pub fn viscous_damp(&mut self, nu_q12: u16) {
+        let nu = chiral_ct_clamp_i64(nu_q12 as i64, 0, 4096);
+        let mut j = 0usize;
+        while j < 8 {
+            let shift = if j < 5 { j } else { 5 };
+            let damp_q12 = chiral_ct_clamp_i64(nu << shift, 0, 4096);
+            let keep_q12 = 4096 - damp_q12;
+            self.u_plus[j] = chiral_ct_div_pow2_12((self.u_plus[j] as i64) * keep_q12) as i32;
+            self.u_minus[j] = chiral_ct_div_pow2_12((self.u_minus[j] as i64) * keep_q12) as i32;
+            j += 1;
+        }
+    }
+
+    pub fn step(&mut self, nu_base_q12: u16, besov_cap: u64, pitch_q12: u16) {
+        let pitch = chiral_ct_clamp_i64(pitch_q12 as i64, 0, 4096);
+        let fwd_bias = 4096 - pitch;
+
+        // 1. Heterochiral forward cascade pairs: (u_plus[n], u_minus[n + 1]) driven by u_minus[n]
+        let mut n = 0usize;
+        while n < 7 {
+            let sh = if n < 4 { n } else { 4 };
+            let raw_rate = ((((self.u_minus[n] as i64) >> 10) * fwd_bias) >> 12) << sh;
+            let rate = chiral_ct_clamp_i64(raw_rate, -4096, 4096) as i32;
+            let (up, um_next) = Self::cayley_so2_q12(self.u_plus[n], self.u_minus[n + 1], rate);
+            self.u_plus[n] = up;
+            self.u_minus[n + 1] = um_next;
+            n += 1;
+        }
+
+        // 2. Homochiral inverse cascade pairs: (u_plus[idx], u_plus[idx + 1]) driven by u_plus[idx + 1]
+        let mut k = 7usize;
+        while k > 0 {
+            let idx = k - 1;
+            let sh = if idx < 4 { idx } else { 4 };
+            let raw_rate = -(((((self.u_plus[idx + 1] as i64) >> 10) * pitch) >> 12) << sh);
+            let rate = chiral_ct_clamp_i64(raw_rate, -4096, 4096) as i32;
+            let (up_lo, up_hi) = Self::cayley_so2_q12(self.u_plus[idx], self.u_plus[idx + 1], rate);
+            self.u_plus[idx] = up_lo;
+            self.u_plus[idx + 1] = up_hi;
+            k -= 1;
+        }
+
+        // 3. Besov B^0_{infty,1} surge viscosity via SIMD128 `i32x4_abs` reduction
+        let peak = self.besov_peak_norm(0);
+        let excess = peak.saturating_sub(besov_cap) >> 14;
+        let surge_sq = excess.saturating_mul(excess);
+        let surge = if surge_sq > 4096 { 4096 } else { surge_sq };
+        let nu_total = (nu_base_q12 as u64).saturating_add(surge);
+        let nu_q12 = if nu_total > 4096 { 4096 } else { nu_total } as u16;
+        self.viscous_damp(nu_q12);
+    }
+}
+
+/// Runs `steps` iterations (clamped to `0..=256`) of the `#![no_std]` WASM SIMD128
+/// `ChiralDyadicCell64` cascade + `i32x4_abs` Besov reduction over `CHIRAL_IN_I32`,
+/// storing the post-step cell in `CHIRAL_OUT_I32` and 10 exact `u64` metrics in
+/// `CHIRAL_METRICS_U64`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_chiral_dyadic_besov_step(
+    nu_base_q12: u32,
+    besov_cap_lo: u32,
+    besov_cap_hi: u32,
+    pitch_q12: u32,
+    s_shift: u32,
+    steps: u32,
+) -> u32 {
+    let mut cell = ChiralDyadicCell64::ZERO;
+    let mut i = 0usize;
+    while i < 8 {
+        unsafe {
+            cell.u_plus[i] = CHIRAL_IN_I32[i];
+            cell.u_minus[i] = CHIRAL_IN_I32[8 + i];
+        }
+        i += 1;
+    }
+
+    let besov_cap = (besov_cap_lo as u64) | ((besov_cap_hi as u64) << 32);
+    let nu = if nu_base_q12 > 4096 {
+        4096
+    } else {
+        nu_base_q12 as u16
+    };
+    let pitch = if pitch_q12 > 4096 {
+        4096
+    } else {
+        pitch_q12 as u16
+    };
+    let n_steps = if steps > 256 { 256 } else { steps };
+
+    let besov_before = cell.besov_peak_norm(s_shift);
+    let l2_before = cell.l2_energy_u128();
+
+    let mut s = 0u32;
+    while s < n_steps {
+        cell.step(nu, besov_cap, pitch);
+        s += 1;
+    }
+
+    let besov_after = cell.besov_peak_norm(s_shift);
+    let besov_s0_after = cell.besov_peak_norm(0);
+    let l2_after = cell.l2_energy_u128();
+    let homo_after = cell.homochiral_norm();
+    let hetero_after = cell.heterochiral_norm();
+    let chirality_q16 = cell.chirality_index_q16() as i64 as u64;
+
+    let mut j = 0usize;
+    while j < 8 {
+        unsafe {
+            CHIRAL_OUT_I32[j] = cell.u_plus[j];
+            CHIRAL_OUT_I32[8 + j] = cell.u_minus[j];
+        }
+        j += 1;
+    }
+
+    unsafe {
+        CHIRAL_METRICS_U64[0] = besov_before;
+        CHIRAL_METRICS_U64[1] = besov_after;
+        CHIRAL_METRICS_U64[2] = l2_before as u64;
+        CHIRAL_METRICS_U64[3] = (l2_before >> 64) as u64;
+        CHIRAL_METRICS_U64[4] = l2_after as u64;
+        CHIRAL_METRICS_U64[5] = (l2_after >> 64) as u64;
+        CHIRAL_METRICS_U64[6] = homo_after;
+        CHIRAL_METRICS_U64[7] = hetero_after;
+        CHIRAL_METRICS_U64[8] = chirality_q16;
+        CHIRAL_METRICS_U64[9] = besov_s0_after;
+    }
+
+    10
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,5 +1759,52 @@ mod tests {
         assert!(locked[0] > 10.0, "I5 lockout must halt docking mid-flight");
         assert_eq!(locked[17] as u32, 1);
         assert!(locked[18] > 100.0);
+    }
+
+    #[test]
+    fn chiral_dyadic_besov_step_enforces_l2_and_banach_decay() {
+        // 1. Surge damping + L2 non-increase over multi-shell state including i32::MIN corners
+        unsafe {
+            CHIRAL_IN_I32 = [
+                180_000, -120_000, 90_000, -60_000, 40_000, -20_000, 10_000, i32::MIN,
+                -150_000, 100_000, -80_000, 50_000, -30_000, 15_000, -8_000, i32::MIN,
+            ];
+        }
+        let n_slots = wasm_chiral_dyadic_besov_step(32, 100_000, 0, 2048, 0, 4);
+        assert_eq!(n_slots, 10);
+        let metrics = unsafe { CHIRAL_METRICS_U64 };
+        let besov_before = metrics[0];
+        let besov_after = metrics[1];
+        let l2_before = (metrics[2] as u128) | ((metrics[3] as u128) << 64);
+        let l2_after = (metrics[4] as u128) | ((metrics[5] as u128) << 64);
+        assert!(l2_after <= l2_before, "L2 energy must not increase");
+        assert!(
+            besov_after < besov_before,
+            "Besov surge damping must contract peak norm: before={besov_before} after={besov_after}"
+        );
+
+        // 2. Negative-lane decay: all -1 lanes must decay to exact 0 (zero floor stall)
+        unsafe {
+            CHIRAL_IN_I32 = [-1; 16];
+        }
+        wasm_chiral_dyadic_besov_step(1, 0, 0, 2048, 0, 1);
+        let neg_metrics = unsafe { CHIRAL_METRICS_U64 };
+        let neg_out = unsafe { CHIRAL_OUT_I32 };
+        assert_eq!(neg_metrics[0], 16);
+        assert_eq!(neg_metrics[1], 0);
+        assert_eq!(neg_out, [0; 16]);
+
+        // 3. Chirality index parity (+65536 homochiral vs -65536 heterochiral)
+        unsafe {
+            CHIRAL_IN_I32 = [65_536, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        }
+        wasm_chiral_dyadic_besov_step(0, u32::MAX, u32::MAX, 4096, 0, 0);
+        assert_eq!(unsafe { CHIRAL_METRICS_U64[8] as i64 }, 65_536);
+
+        unsafe {
+            CHIRAL_IN_I32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65_536];
+        }
+        wasm_chiral_dyadic_besov_step(0, u32::MAX, u32::MAX, 0, 0, 0);
+        assert_eq!(unsafe { CHIRAL_METRICS_U64[8] as i64 }, -65_536);
     }
 }

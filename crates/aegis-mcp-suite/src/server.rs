@@ -15,7 +15,7 @@ use crate::tools::{
     tool_descriptors,
 };
 
-/// Dual-era MCP server exposing all 12 deterministic Triad/Stylo/LOB tools over:
+/// Dual-era MCP server exposing all 13 deterministic Triad/Stylo/LOB tools over:
 /// - MCP `2025-11-25` (`stdio` newline-delimited JSON-RPC + stateful HTTP `initialize`)
 /// - MCP `2026-07-28` (`server/discover` stateless Streamable HTTP)
 /// - In-process [`UpstreamBackend`] for zero-overhead `ReferenceMonitorProxy` mediation
@@ -54,13 +54,13 @@ impl AegisMcpServer {
         self
     }
 
-    /// Returns the deterministic catalog of all 12 MCP tool descriptors.
+    /// Returns the deterministic catalog of all 13 MCP tool descriptors.
     #[must_use]
     pub fn descriptors(&self) -> &[ToolDescriptor] {
         &self.descriptors
     }
 
-    /// Builds a deterministic [`McpLockfile`] pinning all 12 tool descriptors under `server_id`.
+    /// Builds a deterministic [`McpLockfile`] pinning all 13 tool descriptors under `server_id`.
     pub fn build_lockfile(&self, server_id: &str) -> Result<McpLockfile, GuardError> {
         McpLockfile::from_discovered(server_id, &self.descriptors)
     }

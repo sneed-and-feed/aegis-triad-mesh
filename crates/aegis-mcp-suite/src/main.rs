@@ -13,7 +13,7 @@ use mesh_guard::{HttpSecurityConfig, HttpServerConfig};
 #[command(
     name = "aegis-mcp-suite",
     version,
-    about = "Deterministic 12-tool Triad/Stylo/LOB MCP server (2025-11-25 stdio & 2026-07-28 Streamable HTTP)"
+    about = "Deterministic 13-tool Triad/Stylo/LOB MCP server (2025-11-25 stdio & 2026-07-28 Streamable HTTP)"
 )]
 struct Cli {
     /// Serve Streamable HTTP on this loopback socket address (e.g. 127.0.0.1:8787) instead of stdio.

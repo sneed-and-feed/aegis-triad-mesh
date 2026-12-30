@@ -14,12 +14,14 @@
 use std::fs;
 
 use aegis_lob_sentinel::{
-    DEFAULT_SYMBOL, LOB_EXECUTE_TOOL, LobTriadObservationProvider, PREEMPTION_SLA_US,
-    RATCHET_REVOCATION_BYTES, SentinelConfig, build_phase1_nominal_events,
-    build_phase2_l3_glitch_events, build_phase2_spoofing_events, build_phase3_flash_crash_events,
+    BESOV_COLLAR_MAX_Q16, DEFAULT_SYMBOL, LOB_EXECUTE_TOOL, LobTriadObservationProvider,
+    PREEMPTION_SLA_US, RATCHET_REVOCATION_BYTES, SentinelConfig,
+    build_homochiral_cross_scale_sweep_events, build_nested_three_horizon_quote_stuffing_events,
+    build_phase1_nominal_events, build_phase2_l3_glitch_events, build_phase2_spoofing_events,
+    build_phase3_flash_crash_events, feed_besov_peak_q16, feed_cascade_chirality_q16,
     feed_micro_price_e4, feed_morse_regime, feed_ofi_purified_i64, load_exec_policy,
-    load_tightened_policy, run_five_node_sentinel_benchmark, sim_policy_require_cvc5,
-    verify_sovereign_lob_refinement,
+    load_tightened_policy, run_five_node_multi_horizon_cascade_benchmark,
+    run_five_node_sentinel_benchmark, sim_policy_require_cvc5, verify_sovereign_lob_refinement,
 };
 use aegis_triad_bridge::{LOB_ARENA_ALIGN, LOB_ARENA_BYTES, MorseRegime};
 use mesh_guard::CausalReceiptJournal;
@@ -236,7 +238,7 @@ fn cvc5_symcc_proves_strict_monotonic_narrowing_and_enforces_lob_policy_rules() 
     // Out-of-collar flash-crash micro-price MUST be forbidden by BOTH policies.
     let crash_ctx = AppPolicyContext {
         oracle_value_i64: 96_250_000,
-        ..tightened_ok_ctx
+        ..tightened_ok_ctx.clone()
     };
     assert!(
         !exec
@@ -248,6 +250,53 @@ fn cvc5_symcc_proves_strict_monotonic_narrowing_and_enforces_lob_policy_rules() 
         !tightened
             .evaluate(2, Tier::High, &crash_ctx)
             .expect("eval tightened crash")
+            .permit
+    );
+
+    // Discrete Besov B^0_{infty,1} peak norm at upper collar (2_621_440): permitted by BOTH.
+    let besov_boundary_ctx = AppPolicyContext {
+        besov_peak_q16: BESOV_COLLAR_MAX_Q16,
+        ..tightened_ok_ctx.clone()
+    };
+    assert!(
+        exec.evaluate(2, Tier::High, &besov_boundary_ctx)
+            .expect("eval exec besov boundary")
+            .permit
+    );
+    assert!(
+        tightened
+            .evaluate(2, Tier::High, &besov_boundary_ctx)
+            .expect("eval tightened besov boundary")
+            .permit
+    );
+
+    // Besov surge above collar (2_621_441): permitted by baseline exec, FORBIDDEN by tightened.
+    let besov_surge_ctx = AppPolicyContext {
+        besov_peak_q16: BESOV_COLLAR_MAX_Q16 + 1,
+        ..tightened_ok_ctx.clone()
+    };
+    assert!(
+        exec.evaluate(2, Tier::High, &besov_surge_ctx)
+            .expect("eval exec besov surge")
+            .permit
+    );
+    let tightened_surge_eval = tightened
+        .evaluate(2, Tier::High, &besov_surge_ctx)
+        .expect("eval tightened besov surge");
+    assert!(
+        !tightened_surge_eval.permit,
+        "tightened policy must forbid besovPeakQ16 > 2621440"
+    );
+
+    // Negative Besov peak norm: denied by tightened policy.
+    let besov_neg_ctx = AppPolicyContext {
+        besov_peak_q16: -1,
+        ..tightened_ok_ctx
+    };
+    assert!(
+        !tightened
+            .evaluate(2, Tier::High, &besov_neg_ctx)
+            .expect("eval tightened besov negative")
             .permit
     );
 }
@@ -478,4 +527,201 @@ when {
         ),
         "expected cvc5 to reject widened collar policy, got {res:?}"
     );
+}
+
+#[test]
+fn provider_separates_three_horizon_quote_stuffing_from_homochiral_sweep() {
+    let provider =
+        LobTriadObservationProvider::new("venue-chiral-unit").with_symbol(DEFAULT_SYMBOL);
+    assert!(provider.is_64b_aligned(DEFAULT_SYMBOL));
+
+    let f_besov = feed_besov_peak_q16(DEFAULT_SYMBOL);
+    let f_chirality = feed_cascade_chirality_q16(DEFAULT_SYMBOL);
+
+    // 1. Nominal baseline: low Besov norm (within Cedar collar), positive homochiral flow.
+    let p1 = build_phase1_nominal_events(42, 0);
+    provider
+        .ingest_batch(DEFAULT_SYMBOL, &p1)
+        .expect("ingest nominal");
+    let ObservationValue::ScaledInt(nom_besov) =
+        provider.observe(&f_besov, 1).expect("observe nom besov")
+    else {
+        panic!("expected ScaledInt besov");
+    };
+    let ObservationValue::ScaledInt(nom_chirality) = provider
+        .observe(&f_chirality, 1)
+        .expect("observe nom chirality")
+    else {
+        panic!("expected ScaledInt chirality");
+    };
+    assert!(
+        (0..=BESOV_COLLAR_MAX_Q16).contains(&nom_besov),
+        "nominal besov-peak-q16 out of collar: {nom_besov}"
+    );
+    assert!(
+        nom_chirality > 0,
+        "expected positive nominal chirality, got {nom_chirality}"
+    );
+
+    // 2. Nested 3-horizon (10 us, 100 us, 1 ms) quote-stuffing: heterochiral churn (< 0).
+    let stuffing = build_nested_three_horizon_quote_stuffing_events();
+    provider
+        .ingest_batch(DEFAULT_SYMBOL, &stuffing)
+        .expect("ingest 3-horizon stuffing");
+    let cell_after_stuffing = provider
+        .chiral_cell(DEFAULT_SYMBOL)
+        .expect("chiral cell snapshot");
+    assert!(
+        cell_after_stuffing.heterochiral_norm() > cell_after_stuffing.homochiral_norm(),
+        "expected heterochiral dominance after 3-horizon stuffing: plus={}, minus={}",
+        cell_after_stuffing.homochiral_norm(),
+        cell_after_stuffing.heterochiral_norm()
+    );
+    let ObservationValue::ScaledInt(stuffing_chirality) = provider
+        .observe(&f_chirality, 2)
+        .expect("observe stuffing chirality")
+    else {
+        panic!("expected ScaledInt chirality");
+    };
+    assert!(
+        (-65_536..0).contains(&stuffing_chirality),
+        "expected negative heterochiral chirality under 3-horizon stuffing, got {stuffing_chirality}"
+    );
+
+    // 3. Cross-scale homochiral STEP_MANEUVER sweep: Besov norm > collar AND chirality > 0.
+    let sweep = build_homochiral_cross_scale_sweep_events();
+    let sweep_snap = provider
+        .ingest_batch(DEFAULT_SYMBOL, &sweep)
+        .expect("ingest homochiral sweep");
+    assert_eq!(sweep_snap.morse_regime, MorseRegime::StepManeuver);
+    let ObservationValue::ScaledInt(sweep_besov) =
+        provider.observe(&f_besov, 3).expect("observe sweep besov")
+    else {
+        panic!("expected ScaledInt sweep besov");
+    };
+    let ObservationValue::ScaledInt(sweep_chirality) = provider
+        .observe(&f_chirality, 3)
+        .expect("observe sweep chirality")
+    else {
+        panic!("expected ScaledInt sweep chirality");
+    };
+    assert!(
+        sweep_besov > BESOV_COLLAR_MAX_Q16,
+        "expected sweep besov-peak-q16 > {BESOV_COLLAR_MAX_Q16}, got {sweep_besov}"
+    );
+    assert!(
+        (1..=65_536).contains(&sweep_chirality),
+        "expected positive homochiral chirality on sweep, got {sweep_chirality}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn five_node_multi_horizon_quote_stuffing_vs_homochiral_cascade_preemption() {
+    let out = run_five_node_multi_horizon_cascade_benchmark(42, DEFAULT_SYMBOL)
+        .await
+        .expect("5-node multi-horizon chiral cascade benchmark must succeed");
+
+    assert!(out.all_64b_aligned);
+    assert!((0..=BESOV_COLLAR_MAX_Q16).contains(&out.nominal_quorum_besov_peak_q16));
+    assert!(out.nominal_quorum_chirality_q16 > 0);
+
+    // Under nested 3-horizon (10 us, 100 us, 1 ms) quote-stuffing + Byzantine outlier:
+    // 3-of-5 quorum records heterochiral churn (`cascade-chirality-q16 < 0`) and ZERO false I5 preemptions.
+    assert!(out.stuffing_quorum_signers >= 3);
+    assert!(out.stuffing_byzantine_excluded);
+    assert!(out.stuffing_watchers_armed);
+    assert!(
+        out.stuffing_quorum_chirality_q16 < 0,
+        "expected 3-of-5 quorum cascade-chirality-q16 < 0 under 3-horizon quote-stuffing, got {}",
+        out.stuffing_quorum_chirality_q16
+    );
+    assert_eq!(
+        out.stuffing_false_preemptions, 0,
+        "armed QUIC + Reticulum500 watchers must record 0 false I5 preemptions under 3-horizon stuffing"
+    );
+
+    // Under cross-scale homochiral STEP_MANEUVER sweep:
+    // 3-of-5 quorum exceeds Besov collar AND chirality > 0 -> dual-path 256 B RatchetStrict I5 revocation.
+    assert!(out.sweep_quorum_signers >= 3);
+    assert_eq!(out.sweep_quorum_morse_regime, 2);
+    assert!(out.sweep_quorum_micro_price_e4 < 98_000_000);
+    assert!(
+        out.sweep_quorum_besov_peak_q16 > BESOV_COLLAR_MAX_Q16,
+        "expected 3-of-5 quorum besov-peak-q16 > {BESOV_COLLAR_MAX_Q16}, got {}",
+        out.sweep_quorum_besov_peak_q16
+    );
+    assert!(
+        out.sweep_quorum_chirality_q16 > 0,
+        "expected 3-of-5 quorum cascade-chirality-q16 > 0 on homochiral sweep, got {}",
+        out.sweep_quorum_chirality_q16
+    );
+    assert_eq!(out.revocation_envelope_bytes, RATCHET_REVOCATION_BYTES);
+    assert!(out.quic_pool_reused);
+    assert!(out.quic_orchestrator_watcher_cancelled);
+    assert!(out.quic_daemon_node_revoked);
+    assert_eq!(out.quic_post_revocation_deny_reason, "Some(RevokedCid)");
+    assert_eq!(out.reticulum500_fragments, 1);
+    assert!(out.radio_orchestrator_watcher_cancelled);
+    assert!(out.radio_daemon_node_revoked);
+    assert_eq!(out.radio_post_revocation_deny_reason, "Some(RevokedCid)");
+
+    let m = &out.timings;
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "[chiral-benchmark:{profile}] stuffing(besov={}, chirality={}, false_preemptions={}) | sweep(besov={}, chirality={}, micro_e4={}) | sign+seal={} us | QUIC dispatch={} us, full={} us | Reticulum500 dispatch={} us, full={} us | combined_full={} us (release SLA < {} us)",
+        out.stuffing_quorum_besov_peak_q16,
+        out.stuffing_quorum_chirality_q16,
+        out.stuffing_false_preemptions,
+        out.sweep_quorum_besov_peak_q16,
+        out.sweep_quorum_chirality_q16,
+        out.sweep_quorum_micro_price_e4,
+        m.sign_and_seal_latency_us,
+        m.quic_dispatch_to_wakeup_us,
+        m.quic_full_seal_and_dispatch_us,
+        m.radio_dispatch_to_wakeup_us,
+        m.radio_full_seal_and_dispatch_us,
+        m.combined_full_seal_and_dispatch_us,
+        PREEMPTION_SLA_US
+    );
+
+    let latency_ceiling_us = if cfg!(debug_assertions) {
+        50_000
+    } else {
+        PREEMPTION_SLA_US
+    };
+    assert!(
+        m.quic_dispatch_to_wakeup_us < latency_ceiling_us,
+        "chiral pooled QUIC dispatch took {} us (>= {} us)",
+        m.quic_dispatch_to_wakeup_us,
+        latency_ceiling_us
+    );
+    assert!(
+        m.radio_dispatch_to_wakeup_us < latency_ceiling_us,
+        "chiral Reticulum500 dispatch took {} us (>= {} us)",
+        m.radio_dispatch_to_wakeup_us,
+        latency_ceiling_us
+    );
+    assert!(
+        m.quic_full_seal_and_dispatch_us < latency_ceiling_us,
+        "chiral pooled QUIC full seal+dispatch took {} us (>= {} us)",
+        m.quic_full_seal_and_dispatch_us,
+        latency_ceiling_us
+    );
+    assert!(
+        m.radio_full_seal_and_dispatch_us < latency_ceiling_us,
+        "chiral Reticulum500 full seal+dispatch took {} us (>= {} us)",
+        m.radio_full_seal_and_dispatch_us,
+        latency_ceiling_us
+    );
+    #[cfg(not(debug_assertions))]
+    {
+        assert!(m.quic_dispatch_within_1ms);
+        assert!(m.radio_dispatch_within_1ms);
+        assert!(m.quic_full_within_1ms);
+        assert!(m.radio_full_within_1ms);
+    }
 }
