@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-lob-sentinel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aegis-triad-bridge",
  "blake3",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-mcp-suite"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aegis-triad-bridge",
  "blake3",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-stylo-swarm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aegis-triad-bridge",
  "base64 0.22.1",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-triad-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "darksnail_tracker_rs",
@@ -2547,13 +2547,13 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-codec"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 
 [[package]]
 name = "mesh-guard"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "base64 0.22.1",
  "httparse",
@@ -2571,8 +2571,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-iroh"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "blake3",
  "bytes",
@@ -2599,8 +2599,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-oracle"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "blake3",
  "iroh",
@@ -2615,8 +2615,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-radio"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "blake3",
  "mesh-codec",
@@ -4027,8 +4027,8 @@ dependencies = [
 
 [[package]]
 name = "sim-core"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "blake3",
  "ciborium",
@@ -4044,8 +4044,8 @@ dependencies = [
 
 [[package]]
 name = "sim-policy"
-version = "0.1.0"
-source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=cee05012575c23523668dbd803c2f06d8c153889#cee05012575c23523668dbd803c2f06d8c153889"
+version = "0.2.1"
+source = "git+https://github.com/sneed-and-feed/daemon-mesh-verify.git?rev=4f3d8f55cd3855f7bbd7a924968493c91fc4c78a#4f3d8f55cd3855f7bbd7a924968493c91fc4c78a"
 dependencies = [
  "cedar-policy",
  "serde",
